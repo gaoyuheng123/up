@@ -705,7 +705,10 @@ static bool ApplyVisionCommand(void)
         const WorldYawInput input = {
             .now_ms=double_yaw.now, .received_ms=double_yaw.pc.command_received_ms,
             .frame=double_yaw.pc.command_count, .dt=double_yaw.dt,
-            .angle=command->yaw, .rate=command->yaw_vel, .accel=command->yaw_acc,
+            /* 角速度前馈 kv；角加速度经 WorldYaw.j_yaw(=YAW_ACC_FF_KA) 进惯性前馈。 */
+            .angle=command->yaw,
+            .rate=DOUBLE_YAW_VISION_VEL_FF_KV * command->yaw_vel,
+            .accel=command->yaw_acc,
             .joint_angle=double_yaw.encoder_angle, .joint_rate=double_yaw.motor_speed,
             .command_valid=aiming,
             .feedback_valid=double_yaw.world_pose_valid && double_yaw.world_alignment_valid &&
@@ -723,10 +726,11 @@ static bool ApplyVisionCommand(void)
         }
         if (double_yaw.world_pose_valid) {
             if (aiming) {
-                /* 下行与上行同一套：低头为正。角/速度/加速度同号直通。 */
+                /* Pitch：kv 缩放角速度；加速度经 j_pitch(=PITCH_ACC_FF_KA)→MIT 力矩前馈。 */
                 RunWorldPitchCommand(
                     DOUBLE_YAW_VISION_PITCH_SIGN * command->pitch,
-                    DOUBLE_YAW_VISION_PITCH_SIGN * command->pitch_vel,
+                    DOUBLE_YAW_VISION_VEL_FF_KV *
+                        DOUBLE_YAW_VISION_PITCH_SIGN * command->pitch_vel,
                     DOUBLE_YAW_VISION_PITCH_SIGN * command->pitch_acc,
                     true, true);
                 double_yaw.manual_pitch_imu_ref =
@@ -1043,15 +1047,17 @@ void GimbalReference(void)
         LingzuPitchSetTorqueFeedforward(GIMBAL_PITCH_MOTION_TORQUE_FF);
 #endif
         AllocateTargets(double_yaw.manual_heading);
+        double_yaw.command_valid = true;
     }
-    UpdateBigYawTarget(
 #if PC_LINK_ENABLE
-        double_yaw.search_latched
+    /* WorldYaw AIM 已写好相对目标；再跑回中会和世界系抢大 Yaw。
+     * SEARCH 锁存时仍要按 −chassis_rate 反转。 */
+    if (!double_yaw.world_selected)
+        UpdateBigYawTarget(double_yaw.search_latched);
 #else
-        false
-#endif
-    );
+    UpdateBigYawTarget(false);
     double_yaw.command_valid = true;
+#endif
     double_yaw.was_active = true;
 }
 

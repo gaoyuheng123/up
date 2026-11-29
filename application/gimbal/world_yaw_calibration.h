@@ -2,10 +2,15 @@
 #define WORLD_YAW_CALIBRATION_H
 #include "world_yaw.h"
 #include "world_pitch.h"
+#include "robot_param.h"
 
-/* Bring-up profile aligned with QDU-Robomaster/Gimbal defaults:
- * j_yaw / yaw_k start at 0; tracking relies on IMU cascade PID first.
- * Raise j_yaw (inertia) and tune yaw_k (damping) after the rate loop is stable. */
+/*
+ * 世界系前馈增益直接吃 robot_param 里的视觉 MPC 宏：
+ *   j_yaw   = DOUBLE_YAW_VISION_YAW_ACC_FF_KA   （电压单位 / (rad/s^2)）
+ *   j_pitch = DOUBLE_YAW_VISION_PITCH_ACC_FF_KA （N·m / (rad/s^2)）
+ * 角速度前馈在 ApplyVisionCommand 里用 DOUBLE_YAW_VISION_VEL_FF_KV 缩放后传入。
+ * ka 默认 0 只接线；实车从小往大调。yaw_k 阻尼仍单独标定。
+ */
 #ifndef DOUBLE_YAW_WORLD_CONFIG
 #define DOUBLE_YAW_WORLD_CONFIG                         \
     {                                                   \
@@ -20,15 +25,13 @@
         .brake_accel = 4.0f,                            \
         .joint_limit = 1.22173048f,                     \
         .joint_margin = 0.10f,                          \
-        .j_yaw = 0.0f,                                  \
+        .j_yaw = DOUBLE_YAW_VISION_YAW_ACC_FF_KA,       \
         .yaw_k = 0.0f,                                  \
     }
 #endif
 static const WorldYawConfig double_yaw_world_config = DOUBLE_YAW_WORLD_CONFIG;
 
-/* Pitch outer loop: Quaternion-EKF feedback + MPC pitch/rate/accel.
- * j_pitch starts at 0 (same bring-up policy as j_yaw).
- * angle_kp: 下行 SIGN 补偿期间先降到 3.0，减轻过冲点头。 */
+/* Pitch：MPC 角/速/加速 → rate_cmd + j_pitch*accel 力矩前馈；重力在灵足 MIT 里另加。 */
 #ifndef DOUBLE_YAW_WORLD_PITCH_CONFIG
 #define DOUBLE_YAW_WORLD_PITCH_CONFIG                   \
     {                                                   \
@@ -38,7 +41,7 @@ static const WorldYawConfig double_yaw_world_config = DOUBLE_YAW_WORLD_CONFIG;
         .world_accel_max = 12.0f,                       \
         .joint_limit = 0.492f,                          \
         .joint_margin = 0.080f,                         \
-        .j_pitch = 0.0f,                                \
+        .j_pitch = DOUBLE_YAW_VISION_PITCH_ACC_FF_KA,   \
     }
 #endif
 static const WorldPitchConfig double_yaw_world_pitch_config = DOUBLE_YAW_WORLD_PITCH_CONFIG;

@@ -331,9 +331,11 @@
  * 关节与 imu 同号。 */
 #define DOUBLE_YAW_VISION_PITCH_SIGN (1.0f)
 #define DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN (1.0f)
-/* 层级前馈：v_ref += kv*vel_ff，I_cmd/τ += ka*acc_ff。
- * kv 理论值 1.0；ka 实车从小往大调（Yaw 为 GM6020 原始电流单位/(rad/s^2)，
- * Pitch 为 N·m/(rad/s^2)）。ka 默认 0，只接线不发力。 */
+/* 视觉 MPC 层级前馈（世界系 AIM 使用）：
+ *   kv → 缩放 yaw_vel / pitch_vel 再送入 WorldYaw / WorldPitch
+ *   yaw ka → WorldYaw.j_yaw（GM6020 电压单位/(rad/s^2)）
+ *   pitch ka → WorldPitch.j_pitch（MIT 力矩 N·m/(rad/s^2)）
+ * kv 理论值 1.0；ka 默认 0，实车从小往大调。 */
 #define DOUBLE_YAW_VISION_VEL_FF_KV (1.0f)
 #define DOUBLE_YAW_VISION_YAW_ACC_FF_KA (0.0f)
 #define DOUBLE_YAW_VISION_PITCH_ACC_FF_KA (0.0f)
@@ -357,10 +359,14 @@
 #define GIMBAL_PITCH_MOTION_VEL_REF (0.0f)         // rad/s
 #define GIMBAL_PITCH_MOTION_KP (45.0f)
 #define GIMBAL_PITCH_MOTION_KD (4.5f)
-/* 常值偏置（重力模型之外）；重力用下面 cos/sin 项。 */
+/* 常值偏置（重力模型之外）；有公式补偿时一般为 0。 */
 #define GIMBAL_PITCH_MOTION_TORQUE_FF (0.0f)
-/* CAD 重力补偿。IMU 外环负责姿态；前馈偏大只会抬/低头。先关死，由 rate_cmd 抗重力。 */
-#define GIMBAL_PITCH_GRAVITY_SCALE (0.0f)
+/* CAD 重力补偿（转轴 = 输出坐标系 X，g = −Z）：
+ * m=1.467 kg，质心 (25.668, -52.075, 10.923) mm。
+ * θ 绕 X：cy'=cy cosθ − cz sinθ → τx = −mg·cy' = COS·cosθ + SIN·sinθ
+ * COS = −mg·cy = 0.749 N·m，SIN = mg·cz = 0.157 N·m（水平 θ=0 约 0.75 N·m）。
+ * 下发前再乘 motor.direction。 */
+#define GIMBAL_PITCH_GRAVITY_SCALE (1.0f)
 #define GIMBAL_PITCH_GRAVITY_COS_NM (0.749f)
 #define GIMBAL_PITCH_GRAVITY_SIN_NM (0.157f)
 
