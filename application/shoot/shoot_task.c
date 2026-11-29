@@ -20,6 +20,7 @@
 
 #include "attribute_typedef.h"
 #include "cmsis_os.h"
+#include "robot_param.h"
 #include "shoot_fric_trigger.h"
 
 #ifndef SHOOT_TASK_INIT_TIME
@@ -55,6 +56,7 @@ void shoot_task(void const * pvParameters)
     vTaskDelay(SHOOT_TASK_INIT_TIME);
     // 射击初始化
     ShootInit();
+    TickType_t last_wake = xTaskGetTickCount();
 
     while (1) {
         // 更新状态量
@@ -70,8 +72,7 @@ void shoot_task(void const * pvParameters)
         // 发送控制量
         ShootSendCmd();
 
-        // 系统延时
-        vTaskDelay(SHOOT_CONTROL_TIME);
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(SHOOT_CONTROL_TIME));
 
 #if INCLUDE_uxTaskGetStackHighWaterMark
         shoot_high_water = uxTaskGetStackHighWaterMark(NULL);

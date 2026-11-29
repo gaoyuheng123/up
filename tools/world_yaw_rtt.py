@@ -8,8 +8,8 @@ from pathlib import Path
 COLUMNS = ("tag,t_ms,imu_ms,mode,status,frame,age_ms,limited,pose_valid,tx_ok,"
            "yaw_mrad,rate_mrad_s,pitch_mrad,joint_mrad,joint_rate_mrad_s,"
            "mpc_angle_mrad,mpc_rate_mrad_s,mpc_accel_mrad_s2,ref_angle_mrad,"
-           "world_rate_target_mrad_s,relative_rate_target_mrad_s,velocity_ff,"
-           "acceleration_ff,voltage,big_target_mrad,big_feedback_mrad").split(",")
+           "world_rate_target_mrad_s,relative_rate_target_mrad_s,damping_ff,"
+           "inertia_ff,voltage,big_target_mrad,big_feedback_mrad").split(",")
 
 
 def record(host, port, seconds, output):

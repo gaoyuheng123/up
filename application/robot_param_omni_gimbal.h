@@ -24,7 +24,7 @@
 #ifndef PC_LINK_ENABLE
 #define PC_LINK_ENABLE 0  // 暂停RK3588 MiniPC视觉链路，云台使用遥控器控制
 #endif
-#define VISION_REMOTE_INTERLOCK_ENABLE 1   // 恢复遥控器在线、拨杆和鼠标安全互锁
+#define VISION_REMOTE_INTERLOCK_ENABLE 1   // 遥控器在线+左拨杆中位授权自瞄（暂不要求右键）
 #define PITCH_OFFLINE_PROTECTION_ENABLE 1  // Pitch运行后反馈超时触发停机并自动重新使能
 #ifndef PC_AIM_ENABLE
 #define PC_AIM_ENABLE 0  // 双Yaw直接使用目标XYZ平面解算
@@ -100,21 +100,18 @@
 #define CHASSIS_PID_KD(x) ((x) * ((float)CHASSIS_CONTROL_PERIOD_MS / 1000.0f))
 
 //PID parameters ---------------------
-/* 四轮各用独立PID及独立参数；先保留实测基线，再按各ID日志分别调整。
- * 速度单位为转子rad/s，输出为C620电流指令原始值。
- * 2026-11-25：底盘整定反馈"P过大、震荡"，235→170（约-28%），ID2 再低一档。
- * 若仍震荡按 170→140→120 继续降；若出现跟不动/软塌再回升，一次只动一档。
+/* 四轮各用独立PID及独立参数；与下板 infantry 参数同步。
  * 注意：上板 CHASSIS_TYPE == CHASSIS_NONE，这一段当前不参与编译。 */
-#define KP_OMNI_VEL_ID1 (170.0f)  // 左前
+#define KP_OMNI_VEL_ID1 (145.0f)  // 左前
 #define KI_OMNI_VEL_ID1 CHASSIS_PID_KI(0.02f)
 #define KD_OMNI_VEL_ID1 CHASSIS_PID_KD(0.1f)
-#define KP_OMNI_VEL_ID2 (150.0f)  // 右前：172638日志回中抖动较明显，比其余三轮再低一档
+#define KP_OMNI_VEL_ID2 (135.0f)  // 右前：172638日志回中抖动较明显，比其余三轮再低一档
 #define KI_OMNI_VEL_ID2 CHASSIS_PID_KI(0.02f)
 #define KD_OMNI_VEL_ID2 CHASSIS_PID_KD(0.1f)
-#define KP_OMNI_VEL_ID3 (170.0f)  // 右后
+#define KP_OMNI_VEL_ID3 (145.0f)  // 右后
 #define KI_OMNI_VEL_ID3 CHASSIS_PID_KI(0.02f)
 #define KD_OMNI_VEL_ID3 CHASSIS_PID_KD(0.1f)
-#define KP_OMNI_VEL_ID4 (170.0f)  // 左后
+#define KP_OMNI_VEL_ID4 (145.0f)  // 左后
 #define KI_OMNI_VEL_ID4 CHASSIS_PID_KI(0.02f)
 #define KD_OMNI_VEL_ID4 CHASSIS_PID_KD(0.1f)
 #define MAX_IOUT_OMNI_VEL (1000.0f)
@@ -245,10 +242,11 @@
 #define GIMBAL_EL05_PITCH_ZERO_RAD (2.215f)
 
 //physical parameters ---------------------
-/* 实测Pitch电机机械端点：上限0.50042 rad、下限-0.39032 rad。
- * 以机械行程中点0.05505 rad为中心，两端各预留约0.020 rad安全余量。 */
-#define GIMBAL_UPPER_LIMIT_PITCH (0.425f)
-#define GIMBAL_LOWER_LIMIT_PITCH (-0.425f)
+/* 2026-11-29 pitch_lim 手拨标定（zero=2.215）：
+ *   硬限位 joint max=+0.512 / min=-0.619 rad（raw 2.727 / 1.596）
+ * 软限位向内收 0.020 rad，避免 MIT 顶死过温。 */
+#define GIMBAL_UPPER_LIMIT_PITCH (0.492f)
+#define GIMBAL_LOWER_LIMIT_PITCH (-0.599f)
 
 //电机角度中值设置
 #define GIMBAL_DIRECT_PITCH_MID (0.05505f)  //Pitch机械行程中点；安全范围约[-0.370, 0.480] rad
@@ -290,9 +288,14 @@
 #define DOUBLE_YAW_RC_MAX 660.0f
 #define DOUBLE_YAW_RC_MAX_RATE 6.5f
 #define DOUBLE_YAW_RC_MAX_LEAD_RAD 3.0f
-/* 右摇杆纵向累加 Pitch 关节目标，并作为 MIT 目标速度；满杆 2.00 rad/s。 */
+/* 右摇杆纵向 → Pitch。POSITION_MODE=1：摇杆直接映射关节绝对角（诊断用，旁路 IMU）。
+ * POSITION_MODE=0：摇杆积分为速度；满杆 4.00 rad/s。
+ * 高速接近软限位时由 GIMBAL_PITCH_LIMIT_MARGIN 内线性收速度，到位切力矩。 */
 #define DOUBLE_YAW_PITCH_RC_CHANNEL RC_CH_RIGHT_VERTICAL
-#define DOUBLE_YAW_PITCH_RC_MAX_RATE 2.00f
+#define DOUBLE_YAW_PITCH_RC_POSITION_MODE 0
+#define DOUBLE_YAW_PITCH_RC_MAX_RATE 4.00f
+/* 距软限位该余量内，出界方向速度按剩余行程线性衰减到 0。 */
+#define GIMBAL_PITCH_LIMIT_MARGIN (0.080f)
 //yaw pid parameters ---------------------
 #define DOUBLE_YAW_REFERENCE_SLEW 9.1f// 角度环 slew 系数
 #define DOUBLE_YAW_SPEED_MAX 7.8f// 速度环输出上限(最大角速度)
@@ -315,6 +318,11 @@
 #define DOUBLE_YAW_IMU_YAW_SIGN 1.0f
 /* 实机标定：MiniPC主自瞄Yaw误差与小Yaw机械闭环同向；仅作用于mode 1/2。 */
 #define DOUBLE_YAW_VISION_YAW_SIGN (1.0f)
+/* Pitch：上行 q/FLU 下正上负；MiniPC 角目标需 SIGN 取反。
+ * vel/acc 方向与角同号（再取反），但满幅会点头 → 用 FF_SCALE 衰减。 */
+#define DOUBLE_YAW_VISION_PITCH_SIGN (-1.0f)
+#define DOUBLE_YAW_VISION_PITCH_FF_SCALE (0.25f)
+#define DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN (1.0f)
 #define DOUBLE_YAW_GYRO_VARIANCE 0.00001f
 #define DOUBLE_YAW_BIAS_VARIANCE 0.000001f
 #define DOUBLE_YAW_ENCODER_VARIANCE 0.000004f
@@ -330,9 +338,14 @@
 /* Pitch：私有协议通信类型 0x01 五参数运控闭环。 */
 #define GIMBAL_PITCH_MOTION_POS_REF (0.08726646f)  // rad，5 deg
 #define GIMBAL_PITCH_MOTION_VEL_REF (0.0f)         // rad/s
-#define GIMBAL_PITCH_MOTION_KP (25.0f)
-#define GIMBAL_PITCH_MOTION_KD (3.0f)
-#define GIMBAL_PITCH_MOTION_TORQUE_FF (1.8f)  // N·m
+#define GIMBAL_PITCH_MOTION_KP (45.0f)
+#define GIMBAL_PITCH_MOTION_KD (4.5f)
+/* 常值偏置（重力模型之外）；重力用下面 cos/sin 项。 */
+#define GIMBAL_PITCH_MOTION_TORQUE_FF (0.0f)
+/* CAD 重力补偿。IMU 外环负责姿态；前馈偏大只会抬/低头。先关死，由 rate_cmd 抗重力。 */
+#define GIMBAL_PITCH_GRAVITY_SCALE (0.0f)
+#define GIMBAL_PITCH_GRAVITY_COS_NM (0.749f)
+#define GIMBAL_PITCH_GRAVITY_SIN_NM (0.157f)
 
 /*-------------------- Shoot --------------------*/
 //physical parameters ---------------------
@@ -358,6 +371,9 @@
 #define TRIGGER_MOTOR_CAN 1
 #define FRIC_MOTOR_R_CAN 1
 #define FRIC_MOTOR_L_CAN 1
+/* Pitch EL05 Ext 与 0x200 射击帧共享 CAN1 三邮箱；2 ms 已满足摩擦轮电流环，
+ * 把发射任务从 1 kHz 降到 500 Hz，给 Pitch 握手/MIT 帧留出发送窗口。 */
+#define SHOOT_CONTROL_TIME 2
 
 //电机std_id
 #define STD_ID 0x200
@@ -367,9 +383,9 @@
     (TRIGGER_SPEED * BULLET_NUM * TRIGGER_REDUCTION_RATIO / \
      (2.0f * SHOOT_PI * TRIGGER_MOTOR_REDUCTION_RATIO))
 //摩擦轮速度
-#define FRIC_R_SPEED (100.0f)
-#define FRIC_L_SPEED (-100.0f)
-#define FRIC_SPEED_LIMIT (200.0f)
+#define FRIC_R_SPEED (686.0f)
+#define FRIC_L_SPEED (-686.0f)
+#define FRIC_SPEED_LIMIT (550.0f)
 
 /*ECD parameters------------*/
 //电机反馈码盘值范围

@@ -23,10 +23,14 @@
 #define BIG_YAW_DIRECTION 1
 #define BIG_YAW_MECHANICAL_ZERO_XOUT_RAD (-0.0859029293f)
 
-#define BIG_YAW_ANGLE_KP 8.0f
-#define BIG_YAW_MAX_WORLD_RATE_RAD_S 2.0f
-#define BIG_YAW_REFERENCE_RATE_RAD_S 1.0f
-#define BIG_YAW_SPEED_MAX_RAD_S 5.0f
+/* 2026-11-29 RTT 曲线（Kp5/Kd0.5）：静止 |err|p50≈1mrad 很好；动态 |err|p90≈0.9rad
+ * 且符号翻转仅~8%→可略增 P 收滞后，Kd 微增抑抖。限幅未顶满（wr_max≈4.5）。 */
+#define BIG_YAW_ANGLE_KP 4.5f
+#define BIG_YAW_ANGLE_KD 0.55f
+#define BIG_YAW_MAX_WORLD_RATE_RAD_S 10.0f
+#define BIG_YAW_REFERENCE_RATE_RAD_S 8.0f
+/* 软件侧发给 DM 速度环的 |set.vel| 上限；驱动器协议量程仍为 ±30 rad/s。 */
+#define BIG_YAW_SPEED_MAX_RAD_S 12.0f
 #define BIG_YAW_MOTOR_SIGN (CHASSIS_GIMBAL_YAW_SIGN * BIG_YAW_DIRECTION)
 
 #define BIG_YAW_HOME_KP 4.0f

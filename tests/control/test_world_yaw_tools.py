@@ -25,13 +25,14 @@ class ToolsTests(unittest.TestCase):
         t = np.linspace(0, 20, 2000)
         rate = np.sin(t) + 0.3 * np.sin(2.3 * t)
         accel = np.cos(t) + 0.69 * np.cos(2.3 * t)
-        x = np.column_stack((np.sign(rate), rate, accel))
-        actual = np.array([30, 100, 50])
+        # QDU mid-flight terms: voltage ≈ j_yaw * accel + yaw_k * rate
+        x = np.column_stack((accel, rate))
+        actual = np.array([50.0, 12.0])
         inferred = fit.identify(x, x @ actual)
         np.testing.assert_allclose(inferred, actual)
         fit.validate(inferred, x, x @ actual)
         with self.assertRaises(ValueError):
-            fit.identify(np.ones((200, 3)), np.ones(200))
+            fit.identify(np.ones((200, 2)), np.ones(200))
         with self.assertRaises(ValueError):
             fit.validate(inferred, x, -x @ actual)
 

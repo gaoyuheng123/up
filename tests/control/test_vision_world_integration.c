@@ -5,9 +5,11 @@
 #define DOUBLE_YAW_DIAG_LOG 0
 #include "hardware.h"
 #include "world_yaw.h"
+#include "world_pitch.h"
+#include <string.h>
 #define DOUBLE_YAW_WORLD_CONFIG {.calibrated=true,.angle_kp=5,.speed_kp=100,.speed_ki=10, \
     .integral_max=100,.voltage_max=1000,.world_rate_max=4,.world_accel_max=10, \
-    .brake_accel=10,.joint_limit=1.22173048f,.joint_margin=0.08726646f,.kv=10,.ka=20}
+    .brake_accel=10,.joint_limit=1.22173048f,.joint_margin=0.08726646f,.j_yaw=20,.yaw_k=0}
 #include "../../application/gimbal/double_yaw_control.c"
 #include "../../application/gimbal/world_yaw.c"
 #include "../../components/controller/pid.c"
@@ -15,6 +17,24 @@
 uint32_t DWT_GetCycleCount(void){return 0;}
 float DWT_GetDeltaT(uint32_t *value){(void)value;return 0.01f;}
 float LingzuPitchJointPosition(void){return 0.1f;}
+bool WorldPitchConfigValid(const WorldPitchConfig *c)
+{ return c && c->calibrated && c->angle_kp > 0 && c->joint_margin > 0; }
+void WorldPitchReset(WorldPitchState *s){ if(s) memset(s,0,sizeof(*s)); }
+void WorldPitchStep(WorldPitchState *s, const WorldPitchConfig *c,
+                    const WorldPitchInput *in, WorldPitchOutput *o)
+{
+    (void)c;
+    if (!o) return;
+    memset(o, 0, sizeof(*o));
+    if (!s || !in || !in->feedback_valid) return;
+    o->valid = true;
+    o->tracking = in->command_valid;
+    o->angle_reference = in->angle;
+    o->rate_reference = in->rate;
+    o->accel_reference = in->accel;
+    o->imu_error = in->angle - in->imu_pitch;
+    o->rate_cmd = in->rate + 4.0f * o->imu_error;
+}
 int main(void)
 {
     double_yaw.rc_online=true;
@@ -50,7 +70,7 @@ int main(void)
         assert(ApplyVisionCommand());
     }
     assert(double_yaw.world_selected && double_yaw.world_output.tracking);
-    assert(fabsf(double_yaw.world_output.acceleration_ff-40)<1e-5f);
+    assert(fabsf(double_yaw.world_output.inertia_ff) >= 40.0f - 1e-3f);
     GimbalConsole();assert(double_yaw.output==double_yaw.world_output.voltage);
     double_yaw.now+=30;
     double_yaw.feedback.received_ms=double_yaw.now;

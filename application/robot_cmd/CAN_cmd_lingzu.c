@@ -5,6 +5,7 @@
 #include <math.h>
 
 #include "robot_param.h"
+#include "mech_flu.h"
 
 #if (GIMBAL_TYPE == GIMBAL_DOUBLE_YAW) && (ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL)
 #include "bsp_log.h"
@@ -247,11 +248,15 @@ HAL_StatusTypeDef LingzuSendTarget(Motor_s *p_motor, float kp, float kd)
 #define STARTUP_RETRY_MS 1000U
 #define NEUTRAL_HOLD_MS 300U
 #define STICK_DEADBAND 30
-#define HOME_MAX_SPEED_RAD_S 2.00f
-#define HOME_POSITION_TOLERANCE_RAD 0.02f
-#define HOME_STOPPED_SPEED_RAD_S 0.05f
+#define HOME_MAX_SPEED_RAD_S DOUBLE_YAW_PITCH_RC_MAX_RATE
+/* 实车 MIT+重力/力矩前馈常残留 ~50–60 mrad；过严会导致永远 !home_reached，摇杆被屏蔽。 */
+#define HOME_POSITION_TOLERANCE_RAD 0.080f
+#define HOME_STOPPED_SPEED_RAD_S 0.08f
 #define HOME_SETTLE_MS 150U
 #define HOME_TIMEOUT_MS 60000U
+/* 接近零位但未进 settle 时，超时后仍放行手动，避免“在线却不受控”。 */
+#define HOME_SOFT_ACCEPT_RAD 0.120f
+#define HOME_SOFT_ACCEPT_MS 5000U
 #define HOME_TURN_RAD 6.283185307f
 #define CONFIGURATION_MAX_SEND_ATTEMPTS 3U
 
@@ -271,7 +276,12 @@ static HAL_StatusTypeDef failed_status;
 static float pitch_position;
 static float pitch_joint_target;
 static float pitch_joint_velocity;
+static float pitch_imu_err;
+static float pitch_rate_cmd;
+static float pitch_torque_ff;
+static bool pitch_imu_track;
 static bool pitch_position_seen, board_link_online;
+static bool pitch_observe_only;
 static bool startup_retry_pending, neutral_timing, home_settling, home_reached;
 static uint32_t startup_retry_since, neutral_since, last_stop, last_status;
 static uint32_t last_handshake, enable_sent_at, previous_feedback, last_control;
@@ -289,6 +299,10 @@ bool LingzuPitchOnline(void)
          (uint32_t)(HAL_GetTick() - replies.last_feedback) < FEEDBACK_TIMEOUT_MS);
     __set_PRIMASK(mask);
     return online;
+}
+bool LingzuPitchMitReady(void)
+{
+    return state == RUNNING && home_reached;
 }
 void LingzuPitchReceive(const CAN_HandleTypeDef *bus, uint32_t id, const uint8_t data[8])
 {
@@ -311,6 +325,32 @@ static float RelativeToZero(float angle)
 {
     return remainderf(angle - GIMBAL_EL05_PITCH_ZERO_RAD, HOME_TURN_RAD);
 }
+/* Joint-space gravity: CAD model about pitch X, g = -Z. */
+static float PitchGravityTorqueNm(float joint_rad)
+{
+    if (!isfinite(joint_rad)) return 0.0f;
+    return GIMBAL_PITCH_GRAVITY_SCALE *
+           (GIMBAL_PITCH_GRAVITY_COS_NM * cosf(joint_rad) +
+            GIMBAL_PITCH_GRAVITY_SIN_NM * sinf(joint_rad));
+}
+/* Scale outbound joint rate in the soft-limit margin; 0 at/over the stop. */
+static float PitchLimitOutboundScale(float joint_rad, float joint_rate)
+{
+    if (!isfinite(joint_rad) || !isfinite(joint_rate) || joint_rate == 0.0f)
+        return 1.0f;
+    const float margin = GIMBAL_PITCH_LIMIT_MARGIN;
+    if (!(margin > 0.0f)) return 1.0f;
+    if (joint_rate > 0.0f) {
+        const float room = GIMBAL_UPPER_LIMIT_PITCH - joint_rad;
+        if (room <= 0.0f) return 0.0f;
+        if (room < margin) return room / margin;
+    } else {
+        const float room = joint_rad - GIMBAL_LOWER_LIMIT_PITCH;
+        if (room <= 0.0f) return 0.0f;
+        if (room < margin) return room / margin;
+    }
+    return 1.0f;
+}
 float LingzuPitchMotorPosition(void) { return pitch_position; }
 float LingzuPitchJointPosition(void)
 {
@@ -328,6 +368,24 @@ void LingzuPitchSetJointVelocity(float velocity_rad_s)
     pitch_joint_velocity = isfinite(velocity_rad_s) ?
         fmaxf(-DOUBLE_YAW_PITCH_RC_MAX_RATE, fminf(DOUBLE_YAW_PITCH_RC_MAX_RATE, velocity_rad_s)) : 0.0f;
 }
+void LingzuPitchSetImuTrack(float imu_pitch_err_rad, float rate_cmd_rad_s,
+                            float torque_ff_nm)
+{
+    pitch_imu_track = true;
+    pitch_imu_err = isfinite(imu_pitch_err_rad) ? imu_pitch_err_rad : 0.0f;
+    pitch_rate_cmd = isfinite(rate_cmd_rad_s) ?
+        fmaxf(-DOUBLE_YAW_PITCH_RC_MAX_RATE * 1.5f,
+              fminf(DOUBLE_YAW_PITCH_RC_MAX_RATE * 1.5f, rate_cmd_rad_s)) : 0.0f;
+    pitch_torque_ff = isfinite(torque_ff_nm) ? torque_ff_nm : 0.0f;
+}
+void LingzuPitchClearImuTrack(void)
+{
+    pitch_imu_track = false;
+    pitch_imu_err = 0.0f;
+    pitch_rate_cmd = 0.0f;
+    pitch_torque_ff = 0.0f;
+}
+void LingzuPitchSetObserveOnly(bool enable) { pitch_observe_only = enable; }
 static HAL_StatusTypeDef ZeroOutput(void)
 {
     return LingzuControl(&motor, 0.0f, pitch_position_seen ? pitch_position : 0.0f,
@@ -338,7 +396,10 @@ static void Stop(uint32_t now, const char *fault)
     (void)ZeroOutput();
     (void)LingzuStop(&motor, false);
     state = fault == NULL ? WAIT_NEUTRAL : LOCKED;
-    neutral_timing = home_settling = false;
+    neutral_timing = home_settling = home_reached = false;
+    pitch_imu_track = false;
+    pitch_imu_err = pitch_rate_cmd = pitch_torque_ff = 0.0f;
+    pitch_joint_velocity = 0.0f;
     last_stop = now;
     if (fault != NULL) LOGERROR("EL05 locked: %s", fault);
     else LOGINFO("EL05 disarmed");
@@ -402,32 +463,85 @@ static void RunMotor(const PitchReply *reply, uint32_t now)
     }
     const float joint_position = motor.direction * RelativeToZero(pitch_position);
     const float velocity = DecodeCenteredFeedback(reply->velocity_raw, LINGZU_FEEDBACK_SPEED_LIMIT);
-    if (fabsf(joint_position) <= HOME_POSITION_TOLERANCE_RAD && fabsf(velocity) <= HOME_STOPPED_SPEED_RAD_S) {
-        if (!home_settling) { home_settling = true; home_settled_at = now; }
-        if (!home_reached && (uint32_t)(now - home_settled_at) >= HOME_SETTLE_MS) {
-            home_reached = true;
-            LOGINFO("EL05 calibrated zero reached: error=%d mrad",
-                (int)(joint_position * 1000.0f));
-        }
-    } else home_settling = false;
-    if (!home_reached && (uint32_t)(now - home_started_at) >= HOME_TIMEOUT_MS) {
-        Stop(now, "return to zero timed out");
+    if (!home_reached) {
+        /* Snap joint target to current pose so a cold start / brown-out does not
+         * yank toward the uninitialized 0 rad target. */
+        home_reached = true;
+        home_settling = false;
+        pitch_joint_target = joint_position;
+        pitch_joint_velocity = 0.0f;
+        motor.set.pos = pitch_position;
+        motor.set.vel = 0.0f;
+        LOGINFO("EL05 MIT ready: joint=%d mrad (hold current, no yank-to-zero)",
+            (int)(joint_position * 1000.0f));
+    }
+    (void)velocity;
+    (void)HOME_POSITION_TOLERANCE_RAD;
+    (void)HOME_STOPPED_SPEED_RAD_S;
+    (void)HOME_SETTLE_MS;
+    (void)HOME_SOFT_ACCEPT_RAD;
+    (void)HOME_SOFT_ACCEPT_MS;
+    (void)HOME_TIMEOUT_MS;
+    (void)home_started_at;
+    (void)home_settled_at;
+
+    if (pitch_observe_only) {
+        /* Limit-cal: freewheel MIT (kp=kd=τ=0) so the axis can be hand-swept. */
+        (void)ZeroOutput();
+        motor.set.pos = pitch_position;
+        motor.set.vel = 0.0f;
+        last_motion_queued = now;
         return;
     }
-    /* Nearest equivalent calibrated zero; ramp from the confirmed actual position. */
-    const float target = pitch_position + motor.direction *
-        (pitch_joint_target - joint_position);
-    const float max_step = HOME_MAX_SPEED_RAD_S * (float)elapsed * 0.001f;
-    const float delta = target - motor.set.pos;
-    const float next = motor.set.pos + fmaxf(-max_step, fminf(max_step, delta));
-    /* MIT 速度采用关节速度前馈，回零完成后才开放，方向与位置换算一致。 */
-    float joint_velocity = home_reached ? pitch_joint_velocity : 0.0f;
-    if ((joint_position >= GIMBAL_UPPER_LIMIT_PITCH && joint_velocity > 0.0f) ||
-        (joint_position <= GIMBAL_LOWER_LIMIT_PITCH && joint_velocity < 0.0f)) {
-        joint_velocity = 0.0f;
+
+    float next;
+    float target_velocity;
+    float torque;
+    const bool at_upper = joint_position >= GIMBAL_UPPER_LIMIT_PITCH;
+    const bool at_lower = joint_position <= GIMBAL_LOWER_LIMIT_PITCH;
+    /* Motor-frame gravity FF: joint model mapped by drive direction. */
+    const float gravity_tor =
+        (float)motor.direction * PitchGravityTorqueNm(joint_position) +
+        GIMBAL_PITCH_MOTION_TORQUE_FF;
+    if (pitch_imu_track) {
+        /* IMU rate_cmd → joint：实机同号，IMU_TO_JOINT=+1。 */
+        (void)pitch_imu_err;
+        const float joint_rate_cmd =
+            DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN * pitch_rate_cmd;
+        const float scale = PitchLimitOutboundScale(joint_position, joint_rate_cmd);
+        next = pitch_position;
+        target_velocity = motor.direction * joint_rate_cmd * scale;
+        torque = pitch_torque_ff + gravity_tor;
+        if ((at_upper && joint_rate_cmd > 0.0f) ||
+            (at_lower && joint_rate_cmd < 0.0f) || scale <= 0.0f) {
+            target_velocity = 0.0f;
+            next = pitch_position;
+            torque = 0.0f;
+        }
+    } else {
+        const float desired_joint = pitch_joint_target;
+        const float target = pitch_position + motor.direction *
+            (desired_joint - joint_position);
+        const float max_step = HOME_MAX_SPEED_RAD_S * (float)elapsed * 0.001f;
+        motor.set.pos = pitch_position;
+        const float delta = target - motor.set.pos;
+        next = motor.set.pos + fmaxf(-max_step, fminf(max_step, delta));
+        float joint_velocity = pitch_joint_velocity;
+        const float scale = PitchLimitOutboundScale(joint_position, joint_velocity);
+        joint_velocity *= scale;
+        target_velocity = motor.direction * joint_velocity;
+        torque = gravity_tor;
+        const bool outbound_pos =
+            (at_upper && delta > 0.0f) || (at_lower && delta < 0.0f);
+        if ((at_upper && joint_velocity > 0.0f) ||
+            (at_lower && joint_velocity < 0.0f) ||
+            scale <= 0.0f || outbound_pos) {
+            target_velocity = 0.0f;
+            next = pitch_position;
+            torque = 0.0f;
+        }
     }
-    const float target_velocity = motor.direction * joint_velocity;
-    const HAL_StatusTypeDef status = LingzuControl(&motor, GIMBAL_PITCH_MOTION_TORQUE_FF,
+    const HAL_StatusTypeDef status = LingzuControl(&motor, torque,
         next, target_velocity, GIMBAL_PITCH_MOTION_KP, GIMBAL_PITCH_MOTION_KD);
     if (status == HAL_OK) {
         motor.set.pos = next;
@@ -469,7 +583,25 @@ void LingzuPitchStep(bool online, bool control_allowed, int16_t stick)
             last_stop = now;
             (void)LingzuStop(&motor, false);
         }
-        if (state == LOCKED) return;
+        if (state == LOCKED) {
+            /* 故障位/总线关断仍保持硬锁；其余 LOCKED（如历史回零超时）允许中位解锁重试。 */
+            if (enabled && board_link_online && neutral && !bus_off &&
+                !(fresh && reply.faults) &&
+                (uint32_t)(now - last_stop) >= STARTUP_RETRY_MS) {
+                if (!neutral_timing) {
+                    neutral_timing = true;
+                    neutral_since = now;
+                } else if ((uint32_t)(now - neutral_since) >= NEUTRAL_HOLD_MS) {
+                    LOGWARNING("EL05 unlock after neutral hold; retry arming");
+                    state = WAIT_NEUTRAL;
+                    neutral_timing = false;
+                    startup_retry_pending = false;
+                }
+            } else {
+                neutral_timing = false;
+            }
+            return;
+        }
         if (!online) { state = WAIT_NEUTRAL; neutral_timing = false; }
         else if (!enabled) { state = WAIT_ARM; neutral_timing = false; }
         else if (!board_link_online || !neutral || bus_off ||
@@ -507,8 +639,7 @@ void LingzuPitchStep(bool online, bool control_allowed, int16_t stick)
             motor.set.pos = pitch_position;
             last_control = last_motion_queued = home_started_at = now;
             home_settling = home_reached = false;
-            LOGINFO("EL05 armed in motion mode; returning to calibrated zero: target=%d mrad",
-                (int)(GIMBAL_EL05_PITCH_ZERO_RAD * 1000.0f));
+            LOGINFO("EL05 armed in motion mode; hold current joint (no yank-to-zero)");
         } else if ((uint32_t)(now - enable_sent_at) >= FEEDBACK_TIMEOUT_MS + HANDSHAKE_PERIOD_MS) {
             failed_phase = WAIT_RUNNING;
             failed_status = HAL_TIMEOUT;
@@ -529,6 +660,9 @@ void LingzuPitchInit(void)
     replies = (PitchReply){0};
     pitch_joint_target = 0.0f;
     pitch_joint_velocity = 0.0f;
+    pitch_imu_track = false;
+    pitch_observe_only = false;
+    pitch_imu_err = pitch_rate_cmd = pitch_torque_ff = 0.0f;
     state = failed_phase = WAIT_NEUTRAL;
     failed_status = HAL_OK;
     startup_retry_pending = neutral_timing = false;

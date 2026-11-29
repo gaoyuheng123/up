@@ -113,7 +113,7 @@ try {
   $stamp=Get-Date -Format 'yyyyMMdd-HHmmss-fff'
   $cfg=Join-Path $build "flash-gimbal-$stamp.cfg"
   $elfUnix=$elf.Replace('\','/')
-  @"
+  $cfgBody=@"
 init
 halt
 set words [read_memory 0x1fff7a10 32 3]
@@ -122,7 +122,8 @@ echo "MCU_UID=`$uid"
 if {![string equal -nocase `$uid {$ExpectedUid}]} {error "MCU UID mismatch"}
 program {$elfUnix} verify reset
 shutdown
-"@ | Set-Content $cfg -Encoding utf8
+"@
+  [IO.File]::WriteAllText($cfg, $cfgBody, [Text.UTF8Encoding]::new($false))
   Run $openocd @('-s',$scripts,'-f',(Join-Path $root 'openocd_dap.cfg'),'-f',$cfg)
   Get-FileHash $elf -Algorithm SHA256
  }

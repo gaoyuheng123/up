@@ -266,7 +266,8 @@ void GimbalConsole(void)
             Limit(WrapAngle(debug.target_rad - debug.reference_rad),
                   BIG_YAW_REFERENCE_RATE_RAD_S * elapsed_ms * 0.001f));
         debug.world_rate_target_rad_s = Limit(
-            BIG_YAW_ANGLE_KP * WrapAngle(debug.reference_rad - debug.heading_rad),
+            BIG_YAW_ANGLE_KP * WrapAngle(debug.reference_rad - debug.heading_rad) -
+                BIG_YAW_ANGLE_KD * debug.platform_rate_rad_s,
             BIG_YAW_MAX_WORLD_RATE_RAD_S);
 
         /* 对地航向速度减去底盘角速度，再换算为电机原始方向。 */

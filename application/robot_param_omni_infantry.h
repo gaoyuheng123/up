@@ -107,21 +107,18 @@
 #define CHASSIS_PID_KD(x) ((x) * ((float)CHASSIS_CONTROL_PERIOD_MS / 1000.0f))
 
 //PID parameters ---------------------
-/* 四轮各用独立PID及独立参数；先保留实测基线，再按各ID日志分别调整。
- * 速度单位为转子rad/s，输出为C620电流指令原始值。
- * 2026-11-25：底盘整定反馈"P过大、震荡"，235→170（约-28%），ID2 再低一档。
- * 若仍震荡按 170→140→120 继续降；若出现跟不动/软塌再回升，一次只动一档。
- * 不因拆分就人为制造参数差异，不能直接照搬到IMU外环。 */
-#define KP_OMNI_VEL_ID1 (170.0f) // 左前
+/* 四轮各用独立PID及独立参数；速度单位转子rad/s，输出C620电流指令原始值。
+ * 2026-11-29：170/150 → 145/135，继续压回中抖动；ID2 右前仍低一档。 */
+#define KP_OMNI_VEL_ID1 (145.0f) // 左前
 #define KI_OMNI_VEL_ID1 CHASSIS_PID_KI(0.02f)
 #define KD_OMNI_VEL_ID1 CHASSIS_PID_KD(0.1f)
-#define KP_OMNI_VEL_ID2 (150.0f) // 右前：172638日志回中抖动较明显，比其余三轮再低一档
+#define KP_OMNI_VEL_ID2 (135.0f) // 右前：172638日志回中抖动较明显，比其余三轮再低一档
 #define KI_OMNI_VEL_ID2 CHASSIS_PID_KI(0.02f)
 #define KD_OMNI_VEL_ID2 CHASSIS_PID_KD(0.1f)
-#define KP_OMNI_VEL_ID3 (170.0f) // 右后
+#define KP_OMNI_VEL_ID3 (145.0f) // 右后
 #define KI_OMNI_VEL_ID3 CHASSIS_PID_KI(0.02f)
 #define KD_OMNI_VEL_ID3 CHASSIS_PID_KD(0.1f)
-#define KP_OMNI_VEL_ID4 (170.0f) // 左后
+#define KP_OMNI_VEL_ID4 (145.0f) // 左后
 #define KI_OMNI_VEL_ID4 CHASSIS_PID_KI(0.02f)
 #define KD_OMNI_VEL_ID4 CHASSIS_PID_KD(0.1f)
 #define MAX_IOUT_OMNI_VEL (1000.0f)

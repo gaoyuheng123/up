@@ -28,6 +28,10 @@ typedef struct {
 #define CAN_RTR_DATA 0U
 uint32_t HAL_GetTick(void);
 HAL_StatusTypeDef CAN_SendTxMessage(CanCtrlData_s *packet);
+void CAN1_ServiceTx(void);
+void CAN2_ServiceTx(void);
+extern volatile uint32_t can1_tx_expired;
+extern volatile uint32_t can2_tx_expired;
 HAL_StatusTypeDef HAL_CAN_ConfigFilter(CAN_HandleTypeDef *, CAN_FilterTypeDef *);
 HAL_StatusTypeDef HAL_CAN_Start(CAN_HandleTypeDef *);
 HAL_StatusTypeDef HAL_CAN_ActivateNotification(CAN_HandleTypeDef *, uint32_t);

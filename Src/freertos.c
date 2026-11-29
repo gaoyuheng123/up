@@ -187,8 +187,14 @@ void MX_FREERTOS_Init(void) {
   /* add queues, ... */
   /* USER CODE END RTOS_QUEUES */
 
-  /* Create the thread(s) */
-  /* definition and creation of test */
+  /* Create the thread(s)
+   *
+   * Align with open-source C-board / HERO / RoboRTS practice:
+   *   Realtime   INS + gimbal（强实时控制，同级时间片轮转）
+   *   High       chassis + shoot
+   *   Normal     board-link / USB / referee / detect / LED / music / test
+   * CAN1 邮箱争用靠 SoftAbort + 射击 2 ms 周期缓解，不再靠压低 shoot 优先级。
+   */
   // 默认测试任务：初始化 USB 设备后进入空转循环，未承载实际功能
   osThreadDef(test, test_task, osPriorityNormal, 0, 128);
   testHandle = osThreadCreate(osThread(test), NULL);
@@ -199,24 +205,24 @@ void MX_FREERTOS_Init(void) {
     osThreadDef(DETECT, detect_task, osPriorityNormal, 0, 256);
     detect_handle = osThreadCreate(osThread(DETECT), NULL);
 
-    // 上下板通信任务：双 Yaw CAN2 分频调度通信，2 ms 轮询步进
+    // 上下板通信任务：双 Yaw CAN2（开源 communicate_task = Normal）
     osThreadDef(BOARD_COMMUNICATION, board_communication_task, osPriorityNormal, 0, 256);
     board_communication_handle = osThreadCreate(osThread(BOARD_COMMUNICATION), NULL);
 
 #if (CHASSIS_TYPE != CHASSIS_NONE)
-    // 底盘控制任务：运动学解算与底盘电机控制，仅配置底盘类型时创建
-    osThreadDef(ChassisTask, chassis_task, osPriorityAboveNormal, 0, 512);
+    // 底盘控制任务：强实时执行器，与官方/开源 High 对齐
+    osThreadDef(ChassisTask, chassis_task, osPriorityHigh, 0, 512);
     chassisTaskHandle = osThreadCreate(osThread(ChassisTask), NULL);
 #endif
 
 #if (GIMBAL_TYPE != GIMBAL_NONE)
-    // 云台控制任务：云台电机控制与跟随，仅配置云台类型时创建
-    osThreadDef(gimbalTask, gimbal_task, osPriorityHigh, 0, 512);
+    // 云台：与 INS 同为 Realtime（HERO/RoboRTS 惯例）
+    osThreadDef(gimbalTask, gimbal_task, osPriorityRealtime, 0, 512);
     gimbalTaskHandle = osThreadCreate(osThread(gimbalTask), NULL);
 #endif
 
 #if (SHOOT_TYPE != SHOOT_NONE)
-    // 发射机构任务：摩擦轮与拨弹控制，仅配置发射机构时创建
+    // 发射机构：开源 High，低于云台 Realtime
     osThreadDef(shootTask, shoot_task, osPriorityHigh, 0, 512);
     shootTaskHandle = osThreadCreate(osThread(shootTask), NULL);
 #endif
@@ -234,7 +240,7 @@ void MX_FREERTOS_Init(void) {
 #endif
 
 
-    // IMU 姿态解算任务：最高优先级，实时解算欧拉角与角速度
+    // IMU 姿态解算：与云台同为 Realtime
     osThreadDef(imuTask, IMU_task, osPriorityRealtime, 0, 1024);
     imuTaskHandle = osThreadCreate(osThread(imuTask), NULL);
 
@@ -255,17 +261,16 @@ void MX_FREERTOS_Init(void) {
     supCapTaskHandle = osThreadCreate(osThread(SupCapTask), NULL);
 #endif
 
-    // USB 通信任务：USB CDC 虚拟串口收发，承载 PC 端数据链路
-    /* 视觉解算含有界弹道迭代；仅启用新链路时扩栈，单位为word。 */
+    // USB：开源 Transport/UI 均为 Normal；仅栈深随链路变化
 #if PC_LINK_ENABLE
-    osThreadDef(USB_Task, usb_task, osPriorityRealtime, 0, 768);
+    osThreadDef(USB_Task, usb_task, osPriorityNormal, 0, 768);
 #elif MOTOR_TEST_MODE == MOTOR_TEST_DM_J4310_NATIVE_SPEED || \
       GIMBAL_POSITION_HOLD_TEST_ENABLE || PITCH_LIMIT_TEST_ENABLE || \
       (__DEVELOP && DEVELOP_TEST_MODE == DEVELOP_TEST_SUPCAP)
     /* FireWater的snprintf调用链需要更多栈空间，512 word = 2 KiB。 */
-    osThreadDef(USB_Task, usb_task, osPriorityRealtime, 0, 512);
+    osThreadDef(USB_Task, usb_task, osPriorityNormal, 0, 512);
 #else
-    osThreadDef(USB_Task, usb_task, osPriorityRealtime, 0, 128);
+    osThreadDef(USB_Task, usb_task, osPriorityNormal, 0, 128);
 #endif
     usb_task_handle = osThreadCreate(osThread(USB_Task), NULL);
 

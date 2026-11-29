@@ -43,9 +43,17 @@ HAL_StatusTypeDef LingzuStop(Motor_s *p_motor, bool clear_fault);
 
 void LingzuPitchSetLinkOnline(bool online);
 bool LingzuPitchOnline(void);
+bool LingzuPitchMitReady(void); /* RUNNING：可跟 MIT */
 void LingzuPitchInit(void);
+/* Legacy joint-space setters (manual fallback when IMU track not armed). */
 void LingzuPitchSetJointTarget(float target_rad);
 void LingzuPitchSetJointVelocity(float velocity_rad_s);
+/* IMU-outer MIT: encoder only builds relative pos cmd; feedback is imu_err/rate. */
+void LingzuPitchSetImuTrack(float imu_pitch_err_rad, float rate_cmd_rad_s,
+                            float torque_ff_nm);
+void LingzuPitchClearImuTrack(void);
+/* 限位标定：RUNNING 后只发零增益 MIT， encoders 仍更新。 */
+void LingzuPitchSetObserveOnly(bool enable);
 void LingzuPitchStep(bool online, bool control_allowed, int16_t stick);
 float LingzuPitchJointPosition(void);
 float LingzuPitchMotorPosition(void);

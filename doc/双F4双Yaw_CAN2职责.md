@@ -65,6 +65,12 @@ CAN2 使用 1 Mbit/s（APB1 42 MHz / 3 / 14TQ）、11 位标准数据帧、DLC=8
 - 硬件里排队超过 20 ms 的帧会被 `CAN2_ServiceTx()` 主动 abort（对端不在线时
   `AutoRetransmission=ENABLE` 会把邮箱长期占住），累计计数 `can2_tx_expired`，
   与 `tx/busy/err` 一起在 1 Hz 板间日志里打印。
+- 上板 CAN1（EL05 Pitch 扩展帧 + GM6020 + 摩擦轮/拨弹 `0x200`）同样三邮箱；
+  发送路径在邮箱满时对 ≥5 ms 的滞留帧做软回收，通信任务每 2 ms 再跑
+  `CAN1_ServiceTx()` 做 20 ms 硬回收，计数 `can1_tx_expired`，与 `[lingzu]` 日志一起看。
+- 任务优先级（对齐开源 C 板/HERO/RoboRTS）：
+  `IMU`+`gimbal`=Realtime → `chassis`+`shoot`=High →
+  板间/USB/裁判/检测/LED=Normal；上板射击周期 2 ms，配合 CAN1 软回收缓解邮箱争用。
 
 ## 超时、掉线与恢复
 

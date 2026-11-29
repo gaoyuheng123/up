@@ -20,9 +20,11 @@
 #include "CAN_cmd_lingzu.h"
 #include "CAN_receive.h"
 #include "IMU.h"
+#include "mech_flu.h"
 #include "cmsis_os.h"
 #include "gimbal.h"
 #include "motor.h"
+#include "pitch_test.h"
 #if PC_LINK_ENABLE
 #include "pc_usb_link.h"
 #include "world_yaw_calibration.h"
@@ -30,6 +32,7 @@
 #endif
 #include "pid.h"
 #include "remote_control.h"
+#include "bsp_can.h"
 #include "bsp_log.h"
 
 #define DOUBLE_YAW_PI 3.14159265358979323846f
@@ -101,12 +104,17 @@ typedef struct {
     WorldYawPose world_pose;
     WorldYawState world;
     WorldYawOutput world_output;
+    WorldPitchState world_pitch;
+    WorldPitchOutput world_pitch_output;
     bool world_pose_valid;
     bool world_selected;
     bool world_alignment_valid;
     bool world_epoch_seen;
     uint32_t world_epoch;
     float world_to_lower_offset;
+    float manual_pitch_imu_ref;
+    bool manual_pitch_imu_ref_valid;
+    bool pitch_imu_cmd_active; /* this cycle: WorldPitch output drives Lingzu */
 #endif
 
     float encoder_angle;
@@ -182,11 +190,33 @@ static void PublishWorldTrace(bool tx_ok)
         TRACE_MILLI(double_yaw.pc.command.yaw),TRACE_MILLI(double_yaw.pc.command.yaw_vel),
         TRACE_MILLI(double_yaw.pc.command.yaw_acc),TRACE_MILLI(o->angle_reference),
         TRACE_MILLI(o->world_rate_target),TRACE_MILLI(o->relative_rate_reference),
-        TRACE_MILLI(o->velocity_ff),TRACE_MILLI(o->acceleration_ff),
+        TRACE_MILLI(o->damping_ff),TRACE_MILLI(o->inertia_ff),
         (long)double_yaw.output,TRACE_MILLI(double_yaw.big_target),
         TRACE_MILLI(double_yaw.feedback.heading));
-#undef TRACE_MILLI
     if(n>0 && (size_t)n<sizeof(row))SEGGER_RTT_Write(2,row,(unsigned)n);
+
+    /* Pitch IMU outer loop: WP CSV for angle_kp / rate cascade tuning. */
+    const WorldPitchOutput *wp=&double_yaw.world_pitch_output;
+    /* WP: pc_pitch,pc_vel,pc_acc,mapped,angle_ref,imu,err,imu_rate,rate_ref,rate_cmd,joint,toff */
+    const int np=snprintf(row,sizeof(row),
+        "WP,%lu,%u,%u,%u,%u,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld\n",
+        (unsigned long)double_yaw.now,
+        (unsigned)wp->status,(unsigned)wp->tracking,(unsigned)wp->limited,
+        (unsigned)double_yaw.pitch_imu_cmd_active,
+        TRACE_MILLI(double_yaw.pc.command.pitch),
+        TRACE_MILLI(double_yaw.pc.command.pitch_vel),
+        TRACE_MILLI(double_yaw.pc.command.pitch_acc),
+        TRACE_MILLI(DOUBLE_YAW_VISION_PITCH_SIGN * double_yaw.pc.command.pitch),
+        TRACE_MILLI(wp->angle_reference),
+        TRACE_MILLI(p->pitch),
+        TRACE_MILLI(wp->imu_error),
+        TRACE_MILLI(p->pitch_rate),
+        TRACE_MILLI(wp->rate_reference),
+        TRACE_MILLI(wp->rate_cmd),
+        TRACE_MILLI(LingzuPitchJointPosition()),
+        TRACE_MILLI(wp->torque_ff));
+#undef TRACE_MILLI
+    if(np>0 && (size_t)np<sizeof(row))SEGGER_RTT_Write(2,row,(unsigned)np);
 }
 #endif
 
@@ -196,6 +226,9 @@ _Static_assert(DOUBLE_YAW_SMALL_ID >= 1U && DOUBLE_YAW_SMALL_ID <= 7U,
                "Double yaw GM6020 ID must be 1..7");
 _Static_assert(DOUBLE_YAW_RC_CHANNEL < 5U, "Invalid double yaw RC channel");
 _Static_assert(DOUBLE_YAW_PITCH_RC_CHANNEL < 5U, "Invalid Pitch RC channel");
+_Static_assert(DOUBLE_YAW_PITCH_RC_POSITION_MODE == 0 ||
+               DOUBLE_YAW_PITCH_RC_POSITION_MODE == 1,
+               "Pitch RC position mode must be 0 or 1");
 _Static_assert(DOUBLE_YAW_PITCH_RC_MAX_RATE > 0.0f,
                "Pitch RC maximum rate must be positive");
 _Static_assert(DOUBLE_YAW_REQUIRE_PEER == 0 || DOUBLE_YAW_REQUIRE_PEER == 1,
@@ -227,19 +260,7 @@ static float Clamp(float value, float minimum, float maximum)
 }
 
 #if PC_LINK_ENABLE
-/*
- * Return the attitude of the small-yaw mechanical FLU frame in the same
- * gravity/world frame used by INS.q.
- *
- * Fixed body-frame chain:
- *   BMI088 raw B -> INS solver I: R_I_B = Rz(-90 deg)
- *   small-yaw M -> BMI088 raw B: R_B_M = Rz(180 deg)
- * hence R_I_M = R_I_B * R_B_M = Rz(+90 deg).
- *
- * INS.q is q_W_I, so q_W_M = q_W_I * q_I_M, where
- * q_I_M = [sqrt(1/2), 0, 0, sqrt(1/2)].  ZYX pitch is positive
- * downwards in the FLU convention used by the MiniPC protocol.
- */
+/* world_pose yaw/pitch are already MiniPC protocol (mech_flu.h). */
 static bool ReadVisionMechanicalAttitude(float *yaw, float *pitch)
 {
     if (!yaw || !pitch || !double_yaw.world_pose_valid) return false;
@@ -322,17 +343,83 @@ static float ManualAxis(void)
 
 static void UpdateManualPitchTarget(void)
 {
-    const float pitch_axis = double_yaw.rc_online ? RemoteAxis(DOUBLE_YAW_PITCH_RC_CHANNEL) : 0.0f;
+    const float pitch_axis =
+        double_yaw.rc_online ? RemoteAxis(DOUBLE_YAW_PITCH_RC_CHANNEL) : 0.0f;
+#if DOUBLE_YAW_PITCH_RC_POSITION_MODE
+    /* Stick → absolute joint angle. Center=0, +axis→UPPER, −axis→LOWER.
+     * Velocity feedforward stays 0 so MIT holds a fixed pose (IMU isolation). */
+    double_yaw.pitch_velocity_joint = 0.0f;
+    const float joint_pos =
+        (pitch_axis >= 0.0f) ? (pitch_axis * GIMBAL_UPPER_LIMIT_PITCH)
+                             : ((-pitch_axis) * GIMBAL_LOWER_LIMIT_PITCH);
+    double_yaw.pitch_target_joint =
+        Clamp(joint_pos, GIMBAL_LOWER_LIMIT_PITCH, GIMBAL_UPPER_LIMIT_PITCH);
+#if PC_LINK_ENABLE
+    /* Manual RC uses joint MIT only; invalidate IMU ref so SendCmd stays joint. */
+    double_yaw.manual_pitch_imu_ref_valid = false;
+#endif
+#else
     double_yaw.pitch_velocity_joint = pitch_axis * DOUBLE_YAW_PITCH_RC_MAX_RATE;
+#if PC_LINK_ENABLE
+    /* IMU-space reference for WorldPitch; encoder joint target kept as soft limit mirror. */
+    if (double_yaw.world_pose_valid) {
+        if (!double_yaw.manual_pitch_imu_ref_valid) {
+            double_yaw.manual_pitch_imu_ref = double_yaw.world_pose.pitch;
+            double_yaw.manual_pitch_imu_ref_valid = true;
+        }
+        /* Stick + → joint +（低头）；imu 同号，IMU_TO_JOINT=+1。 */
+        const float imu_stick_rate =
+            DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN * double_yaw.pitch_velocity_joint;
+        double_yaw.manual_pitch_imu_ref = Clamp(
+            double_yaw.manual_pitch_imu_ref + imu_stick_rate * double_yaw.dt,
+            -double_yaw_world_pitch_config.joint_limit,
+            double_yaw_world_pitch_config.joint_limit);
+        if ((double_yaw.manual_pitch_imu_ref >= double_yaw_world_pitch_config.joint_limit &&
+             imu_stick_rate > 0.0f) ||
+            (double_yaw.manual_pitch_imu_ref <= -double_yaw_world_pitch_config.joint_limit &&
+             imu_stick_rate < 0.0f)) {
+            double_yaw.pitch_velocity_joint = 0.0f;
+        }
+    }
+#endif
     double_yaw.pitch_target_joint = Clamp(
         double_yaw.pitch_target_joint +
             double_yaw.pitch_velocity_joint * double_yaw.dt,
         GIMBAL_LOWER_LIMIT_PITCH, GIMBAL_UPPER_LIMIT_PITCH);
-    if ((double_yaw.pitch_target_joint >= GIMBAL_UPPER_LIMIT_PITCH && double_yaw.pitch_velocity_joint > 0.0f) ||
-        (double_yaw.pitch_target_joint <= GIMBAL_LOWER_LIMIT_PITCH && double_yaw.pitch_velocity_joint < 0.0f)) {
+    if ((double_yaw.pitch_target_joint >= GIMBAL_UPPER_LIMIT_PITCH &&
+         double_yaw.pitch_velocity_joint > 0.0f) ||
+        (double_yaw.pitch_target_joint <= GIMBAL_LOWER_LIMIT_PITCH &&
+         double_yaw.pitch_velocity_joint < 0.0f)) {
         double_yaw.pitch_velocity_joint = 0.0f;
     }
+#endif
 }
+
+#if PC_LINK_ENABLE
+/* vision_stamp: age/extrapolate from last PC packet; else stamp as fresh (RC). */
+static void RunWorldPitchCommand(float angle, float rate, float accel,
+                                 bool command_valid, bool vision_stamp)
+{
+    const WorldPitchInput input = {
+        .now_ms = double_yaw.now,
+        .received_ms = (command_valid && vision_stamp) ?
+            double_yaw.pc.command_received_ms : double_yaw.now,
+        .frame = (command_valid && vision_stamp) ?
+            double_yaw.pc.command_count : double_yaw.now,
+        .dt = double_yaw.dt,
+        .angle = angle,
+        .rate = rate,
+        .accel = accel,
+        .imu_pitch = double_yaw.world_pose.pitch,
+        .imu_pitch_rate = double_yaw.world_pose.pitch_rate,
+        .command_valid = command_valid,
+        .feedback_valid = double_yaw.world_pose_valid,
+    };
+    WorldPitchStep(&double_yaw.world_pitch, &double_yaw_world_pitch_config, &input,
+                   &double_yaw.world_pitch_output);
+    double_yaw.pitch_imu_cmd_active = double_yaw.world_pitch_output.valid;
+}
+#endif
 
 static void ResetControl(void)
 {
@@ -352,6 +439,12 @@ static void ResetControl(void)
     double_yaw.axis_target = double_yaw.estimated_angle;
     PID_clear(&double_yaw.angle_pid);
     PID_clear(&double_yaw.speed_pid);
+#if PC_LINK_ENABLE
+    WorldPitchReset(&double_yaw.world_pitch);
+    memset(&double_yaw.world_pitch_output, 0, sizeof(double_yaw.world_pitch_output));
+    double_yaw.pitch_imu_cmd_active = false;
+    double_yaw.manual_pitch_imu_ref_valid = false;
+#endif
 }
 
 /**
@@ -382,6 +475,9 @@ void GimbalInit(void)
         sizeof(world_trace_buffer),SEGGER_RTT_MODE_NO_BLOCK_SKIP)==0;
     if (!WorldYawConfigValid(&double_yaw_world_config))
         LOGERROR("[worldyaw] calibration invalid: MPC yaw and visual fire are inhibited");
+    WorldPitchReset(&double_yaw.world_pitch);
+    if (!WorldPitchConfigValid(&double_yaw_world_pitch_config))
+        LOGERROR("[worldpitch] calibration invalid: MPC pitch IMU cascade inhibited");
 #endif
 }
 
@@ -436,7 +532,9 @@ void GimbalObserver(void)
     const bool attitude_ok = IMU_ReadAttitude(&double_yaw.attitude);
     if (double_yaw.world_epoch_seen && double_yaw.world_epoch != double_yaw.attitude.epoch) {
         WorldYawReset(&double_yaw.world);
+        WorldPitchReset(&double_yaw.world_pitch);
         double_yaw.world_alignment_valid = false;
+        double_yaw.manual_pitch_imu_ref_valid = false;
     }
     double_yaw.world_epoch = double_yaw.attitude.epoch;
     double_yaw.world_epoch_seen = attitude_ok;
@@ -451,9 +549,9 @@ void GimbalObserver(void)
 static bool VisionAuthorized(void)
 {
 #if VISION_REMOTE_INTERLOCK_ENABLE
+    /* 无鼠标右键时：左拨杆中位即授权自瞄；有键鼠后再加 press_r 互锁。 */
     return double_yaw.rc_online &&
-        switch_is_mid(double_yaw.rc.rc.s[RC_SW_LEFT]) &&
-        double_yaw.rc.mouse.press_r != 0U;
+        switch_is_mid(double_yaw.rc.rc.s[RC_SW_LEFT]);
 #else
     /* 临时视觉联调：合法且未超时的MiniPC指令无需遥控器授权。 */
     return true;
@@ -530,11 +628,11 @@ static void PublishPcPose(void)
     if (!ReadVisionMechanicalAttitude(&vision_yaw, &vision_pitch)) return;
     SpGimbalState state = {
         .mode = VisionAuthorized() ? SP_VISION_AIM : SP_VISION_IDLE,
-        /* 与上行机械FLU四元数直接解算出的ZYX欧拉角一致。 */
         .yaw = vision_yaw,
         .yaw_vel = double_yaw.world_pose.yaw_rate,
+        /* Uplink euler must match FLU/q (下正上负). Do NOT apply VISION_PITCH_SIGN
+         * here — that sign only remaps MiniPC downlink commands into IMU frame. */
         .pitch = vision_pitch,
-        /* Euler derivative, including roll/pitch, from the same IMU sample. */
         .pitch_vel = double_yaw.world_pose.pitch_rate,
         .bullet_speed = 24.0f,
     };
@@ -586,12 +684,23 @@ static bool ApplyVisionCommand(void)
             double_yaw.big_target = WrapAngle(double_yaw.world_output.angle_reference -
                 double_yaw.world_pose.pitch_yaw_offset + double_yaw.world_to_lower_offset);
         }
-        if (aiming && double_yaw.world_pose_valid &&
-            (uint32_t)(double_yaw.now-double_yaw.pc.command_received_ms)<WORLD_YAW_REFERENCE_MAX_AGE_MS) {
-            const float current_joint = LingzuPitchJointPosition();
-            double_yaw.pitch_target_joint = Clamp(
-                current_joint-(command->pitch-double_yaw.world_pose.pitch),
-                GIMBAL_LOWER_LIMIT_PITCH,GIMBAL_UPPER_LIMIT_PITCH);
+        if (double_yaw.world_pose_valid) {
+            if (aiming) {
+                /* 角 ×SIGN；vel/acc 取反后 ×FF_SCALE（满幅同号正确但点头）。 */
+                RunWorldPitchCommand(
+                    DOUBLE_YAW_VISION_PITCH_SIGN * command->pitch,
+                    DOUBLE_YAW_VISION_PITCH_SIGN * DOUBLE_YAW_VISION_PITCH_FF_SCALE *
+                        command->pitch_vel,
+                    DOUBLE_YAW_VISION_PITCH_SIGN * DOUBLE_YAW_VISION_PITCH_FF_SCALE *
+                        command->pitch_acc,
+                    true, true);
+                double_yaw.manual_pitch_imu_ref =
+                    double_yaw.world_pitch_output.angle_reference;
+                double_yaw.manual_pitch_imu_ref_valid = true;
+            } else {
+                /* Vision hold: decelerate IMU pitch reference without encoder loop. */
+                RunWorldPitchCommand(0.0f, 0.0f, 0.0f, false, false);
+            }
         }
         double_yaw.speed_feedforward = 0;
         double_yaw.waiting_for_range = false;
@@ -621,9 +730,16 @@ static bool ApplyVisionCommand(void)
         double_yaw.small_target = 0.0f;
         double_yaw.speed_feedforward = 0.0f;
         double_yaw.waiting_for_range = false;
-        double_yaw.pitch_target_joint = Clamp(-command->big_yaw_pitch,
-            GIMBAL_LOWER_LIMIT_PITCH, GIMBAL_UPPER_LIMIT_PITCH);
-    #if PC_LINK_ENABLE
+        /* Mode3 pitch: same protocol frame as Mode 1/2 (下正上负). */
+        const float search_pitch = Clamp(
+            DOUBLE_YAW_VISION_PITCH_SIGN * command->big_yaw_pitch,
+            -double_yaw_world_pitch_config.joint_limit,
+            double_yaw_world_pitch_config.joint_limit);
+        if (double_yaw.world_pose_valid)
+            RunWorldPitchCommand(search_pitch, 0.0f, 0.0f, true, true);
+        double_yaw.manual_pitch_imu_ref = search_pitch;
+        double_yaw.manual_pitch_imu_ref_valid = true;
+#if PC_LINK_ENABLE
     if (!double_yaw.world_selected) double_yaw.command_valid = true;
 #else
     double_yaw.command_valid = true;
@@ -715,6 +831,47 @@ static void LogDiag(void)
         (unsigned)double_yaw.active,
         (unsigned)(double_yaw.home_state == DOUBLE_YAW_HOME_READY ? 1 : 0));
 
+    /* Pitch RC 位置闭环诊断：stick/tgt/meas 同号且中位能稳住 → 关节/MIT OK；
+     * 若 tgt 固定仍慢抬头 → 非 IMU，查关节方向/重力/MIT；imu 仅作对照。 */
+    LOGINFO(
+        "[pitch-rc] pos=%u stick=%ld tgt=%ld meas=%ld imu=%ld imu_drv=%u",
+        (unsigned)DOUBLE_YAW_PITCH_RC_POSITION_MODE,
+        DIAG_MRAD(double_yaw.rc_online ?
+            RemoteAxis(DOUBLE_YAW_PITCH_RC_CHANNEL) : 0.0f),
+        DIAG_MRAD(double_yaw.pitch_target_joint),
+        DIAG_MRAD(LingzuPitchJointPosition()),
+#if PC_LINK_ENABLE
+        DIAG_MRAD(double_yaw.world_pose_valid ? double_yaw.world_pose.pitch : 0.0f),
+        (unsigned)double_yaw.pitch_imu_cmd_active
+#else
+        0L,
+        0U
+#endif
+    );
+#if PC_LINK_ENABLE
+    LOGINFO(
+        "[pc-pitch] mode=%u raw=%ld vel=%ld acc=%ld map=%ld ref=%ld imu=%ld rref=%ld rcmd=%ld",
+        (unsigned)double_yaw.pc.command.mode,
+        DIAG_MRAD(double_yaw.pc.command.pitch),
+        DIAG_MRAD(double_yaw.pc.command.pitch_vel),
+        DIAG_MRAD(double_yaw.pc.command.pitch_acc),
+        DIAG_MRAD(DOUBLE_YAW_VISION_PITCH_SIGN * double_yaw.pc.command.pitch),
+        DIAG_MRAD(double_yaw.world_pitch_output.angle_reference),
+        DIAG_MRAD(double_yaw.world_pose_valid ? double_yaw.world_pose.pitch : 0.0f),
+        DIAG_MRAD(double_yaw.world_pitch_output.rate_reference),
+        DIAG_MRAD(double_yaw.world_pitch_output.rate_cmd));
+#endif
+    {
+        /* raw = BMI088 solver q；flu = q*Rz(+90)，与上行 MiniPC 同一帧。单位 milli。 */
+        const float *raw = double_yaw.attitude.q;
+        float flu[4];
+        MechFluFromSolverQ(raw, flu);
+        LOGINFO(
+            "[q] raw=%ld,%ld,%ld,%ld flu=%ld,%ld,%ld,%ld",
+            DIAG_MRAD(raw[0]), DIAG_MRAD(raw[1]), DIAG_MRAD(raw[2]), DIAG_MRAD(raw[3]),
+            DIAG_MRAD(flu[0]), DIAG_MRAD(flu[1]), DIAG_MRAD(flu[2]), DIAG_MRAD(flu[3]));
+    }
+
     /* 灵足收发诊断。判读顺序：
      *   1. tx_ok 不涨            → 帧压根没进邮箱
      *   2. tx_ok 涨但 rx_tot=0   → 仅确认入队，检查仲裁重发、应答、接线和电机状态
@@ -722,9 +879,10 @@ static void LogDiag(void)
      *   4. rx_t2 涨但 pitch_off=1→ 类型2 收到了，但 motor_id 解析/索引不对
      * rx_mid 是最近一条类型2解出来的 motor_id，正常应等于 GIMBAL_DIRECT_PITCH_ID。
      * last_id 是最近一条扩展帧的原始 ExtId，十六进制打印。 */
-    LOGINFO("[lingzu] tx_ok=%lu tx_busy=%lu tx_err=%lu rx_tot=%lu rx_t2=%lu rx_mid=%lu last_id=%08lX",
+    LOGINFO("[lingzu] tx_ok=%lu tx_busy=%lu tx_err=%lu can1_exp=%lu rx_tot=%lu rx_t2=%lu rx_mid=%lu last_id=%08lX",
         (unsigned long)LingzuTxOk, (unsigned long)LingzuTxBusy,
-        (unsigned long)LingzuTxErr, (unsigned long)LingzuExtRxTotal,
+        (unsigned long)LingzuTxErr, (unsigned long)can1_tx_expired,
+        (unsigned long)LingzuExtRxTotal,
         (unsigned long)LingzuExtRxType2, (unsigned long)LingzuExtRxMotorId,
         (unsigned long)LingzuLastExtId);
 }
@@ -758,6 +916,11 @@ void GimbalReference(void)
 #endif
 
     UpdateHome();
+    /* Pitch 摇杆与小Yaw回零解耦：只要遥控在线就更新 Pitch 参考。 */
+    if (double_yaw.rc_online) UpdateManualPitchTarget();
+#if PC_LINK_ENABLE
+    double_yaw.pitch_imu_cmd_active = false;
+#endif
     if (double_yaw.home_state != DOUBLE_YAW_HOME_READY) {
         double_yaw.command_valid = false;
         double_yaw.active = false;
@@ -806,8 +969,15 @@ void GimbalReference(void)
         double_yaw.search_latched = false;
         double_yaw.last_visual_mode = SP_VISION_IDLE;
 #endif
-        /* 右摇杆纵向给 Pitch 速度目标，积分成关节角并在机械安全范围内限幅。 */
-        UpdateManualPitchTarget();
+        /* Pitch 目标已在上方按遥控更新；此处只算 yaw。
+         * 位置遥控诊断：不走 WorldPitch，SendCmd 用关节 MIT 隔离 IMU。 */
+#if PC_LINK_ENABLE && !DOUBLE_YAW_PITCH_RC_POSITION_MODE
+        if (double_yaw.world_pose_valid && double_yaw.manual_pitch_imu_ref_valid) {
+            /* Stick rate already integrated into manual_pitch_imu_ref; pass rate=0
+             * here so WorldPitch does not double-count velocity vs angle. */
+            RunWorldPitchCommand(double_yaw.manual_pitch_imu_ref, 0.0f, 0.0f, true, false);
+        }
+#endif
         /* Positive horizontal input commands clockwise (negative yaw). */
         const bool keyboard = switch_is_up(double_yaw.rc.rc.s[RC_SW_LEFT]);
         const float yaw_step = keyboard ?
@@ -901,14 +1071,40 @@ void GimbalSendCmd(void)
         double_yaw.navigation.valid = false; // 撤销导航速度发布
     }
 
-    /* 发射机构独立运行：上电自动使能 Pitch，按标定编码器零位回零并保持。
-     * 不等待遥控器、下板或小Yaw回零；电机自身反馈和故障保护仍由原状态机裁决。 */
+#if PITCH_LIMIT_TEST_ENABLE
+    /* 机械限位标定：旁路正常 pitch 控制，被动读编码器极值。 */
+    PitchLimitTestControlStep();
+#else
+    /* Pitch：IMU EKF 外环 + MPC/遥控参考；MIT 仅执行。无有效姿态时退回关节目标。 */
     LingzuPitchSetLinkOnline(true);
+    /* Cold/brown-out rearm: joint target starts at 0; snap to live pose once MIT ready. */
+    {
+        static bool pitch_joint_synced;
+        if (!LingzuPitchMitReady()) {
+            pitch_joint_synced = false;
+        } else if (!pitch_joint_synced) {
+            double_yaw.pitch_target_joint = LingzuPitchJointPosition();
+            pitch_joint_synced = true;
+        }
+    }
+#if PC_LINK_ENABLE
+    if (double_yaw.pitch_imu_cmd_active && double_yaw.world_pitch_output.valid) {
+        LingzuPitchSetImuTrack(double_yaw.world_pitch_output.imu_error,
+                               double_yaw.world_pitch_output.rate_cmd,
+                               double_yaw.world_pitch_output.torque_ff);
+    } else {
+        LingzuPitchClearImuTrack();
+        LingzuPitchSetJointTarget(double_yaw.pitch_target_joint);
+        LingzuPitchSetJointVelocity(double_yaw.pitch_velocity_joint);
+    }
+#else
+    LingzuPitchClearImuTrack();
     LingzuPitchSetJointTarget(double_yaw.pitch_target_joint);
     LingzuPitchSetJointVelocity(double_yaw.pitch_velocity_joint);
-    /* 原始 stick 保留用于上电握手中位保护；运动指令使用关节位置和速度目标。 */
+#endif
     LingzuPitchStep(true, true,
         double_yaw.rc_online ? double_yaw.rc.rc.ch[DOUBLE_YAW_PITCH_RC_CHANNEL] : 0);
+#endif
 
     /* 只发布控制快照；0x550/0x551编码、序号和实际CAN发送由通信任务负责。 */
     BoardLinkPublishNavigation(&double_yaw.navigation);   // 底盘系导航速度 → 下板
@@ -1160,16 +1356,21 @@ void GimbalConsole(void)
 
 #if BIG_YAW_DIAG_LOG
     /* 放在所有 return 之前，保证任何状态下都有输出。
-     * peer=0 时回零根本不会开始（local_ready 含 peer_online），这是最常见的一种“大Yaw不动”。 */
+     * peer=0 时回零根本不会开始（local_ready 含 peer_online），这是最常见的一种“大Yaw不动”。
+     * armed 时 200ms 打航向误差/速度，便于调 BIG_YAW_ANGLE_KP。 */
     {
         static uint32_t last_log_ms;
         static uint8_t printed;
-        if (!printed || (uint32_t)(now - last_log_ms) >= 1000U) {
+        const uint32_t period_ms = debug.armed ? 200U : 1000U;
+        if (!printed || (uint32_t)(now - last_log_ms) >= period_ms) {
+            const float err_rad =
+                WrapAngle(debug.reference_rad - debug.heading_rad);
             printed = 1;
             last_log_ms = now;
             LOGINFO(
                 "[bigyaw] motor=%u imu=%u peer=%u cmd=%u st=%u home=%u fault=%u "
-                "rel=%ld z=%ld target=%ld ready=%u arm=%u tx=%u",
+                "rel=%ld z=%ld tgt=%ld ref=%ld hd=%ld err=%ld wr=%ld ms=%ld fv=%ld "
+                "ready=%u arm=%u tx=%u",
                 (unsigned)debug.motor_online, (unsigned)debug.imu_ready,
                 (unsigned)debug.peer_online, (unsigned)debug.command_valid,
                 (unsigned)debug.driver_state, (unsigned)debug.home_state,
@@ -1177,6 +1378,12 @@ void GimbalConsole(void)
                 (long)(debug.relative_angle_rad * 1000.0f),
                 (long)(debug.accumulated_angle_rad * 1000.0f),
                 (long)(debug.target_rad * 1000.0f),
+                (long)(debug.reference_rad * 1000.0f),
+                (long)(debug.heading_rad * 1000.0f),
+                (long)(err_rad * 1000.0f),
+                (long)(debug.world_rate_target_rad_s * 1000.0f),
+                (long)(big_yaw_motor.set.vel * 1000.0f),
+                (long)(big_yaw_motor.fdb.vel * 1000.0f),
                 (unsigned)debug.ready, (unsigned)debug.armed, (unsigned)debug.tx_ok);
         }
     }
@@ -1240,7 +1447,8 @@ void GimbalConsole(void)
             Limit(WrapAngle(debug.target_rad - debug.reference_rad),
                   BIG_YAW_REFERENCE_RATE_RAD_S * elapsed_ms * 0.001f));
         debug.world_rate_target_rad_s = Limit(
-            BIG_YAW_ANGLE_KP * WrapAngle(debug.reference_rad - debug.heading_rad),
+            BIG_YAW_ANGLE_KP * WrapAngle(debug.reference_rad - debug.heading_rad) -
+                BIG_YAW_ANGLE_KD * debug.platform_rate_rad_s,
             BIG_YAW_MAX_WORLD_RATE_RAD_S);
 
         /* 对地航向速度减去底盘角速度，再换算为电机原始方向。 */

@@ -67,6 +67,9 @@ void gimbal_task(void const * pvParameters)
     vTaskDelay(GIMBAL_TASK_INIT_TIME);
     // 云台初始化
     GimbalInit();
+    /* DelayUntil keeps the 10 ms Pitch/Yaw cadence; plain Delay drifts when
+     * Realtime IMU preempts and would trip DOUBLE_YAW_CONTROL_MAX_GAP_MS. */
+    TickType_t last_wake = xTaskGetTickCount();
 
     while (1) {
         // 更新状态量
@@ -81,8 +84,7 @@ void gimbal_task(void const * pvParameters)
         GimbalConsole();
         // 发送控制量
         GimbalSendCmd();
-        // 系统延时
-        vTaskDelay(GIMBAL_CONTROL_TIME);
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(GIMBAL_CONTROL_TIME));
 
 #if INCLUDE_uxTaskGetStackHighWaterMark
         gimbal_high_water = uxTaskGetStackHighWaterMark(NULL);

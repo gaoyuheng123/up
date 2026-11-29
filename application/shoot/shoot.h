@@ -27,8 +27,12 @@
 #include "struct_typedef.h"
 
 // 任务相关宏定义
+#ifndef SHOOT_TASK_INIT_TIME
 #define SHOOT_TASK_INIT_TIME 201  // 任务初始化 空闲一段时间
-#define SHOOT_CONTROL_TIME 1      // 任务控制间隔 1ms
+#endif
+#ifndef SHOOT_CONTROL_TIME
+#define SHOOT_CONTROL_TIME 1  // 默认 1ms；上板与 Pitch 共 CAN1 时由 robot_param 改为 2ms
+#endif
 
 // 遥控器相关宏定义
 #define SHOOT_MODE_CHANNEL 1  // 射击发射开关通道数据

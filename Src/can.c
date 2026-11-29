@@ -48,7 +48,9 @@ void MX_CAN1_Init(void)
   hcan1.Init.AutoRetransmission = DISABLE;
 #endif
   hcan1.Init.ReceiveFifoLocked = DISABLE;
-  hcan1.Init.TransmitFifoPriority = DISABLE;
+  /* Chronological mailbox drain: Pitch Ext frames queued after DJI must not wait
+   * forever behind a lower StdId that is stuck retrying (AutoRetransmission). */
+  hcan1.Init.TransmitFifoPriority = ENABLE;
   if (HAL_CAN_Init(&hcan1) != HAL_OK)
   {
     Error_Handler();

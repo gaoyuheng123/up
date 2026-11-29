@@ -4,6 +4,7 @@
 #include "bsp_log.h"
 #include "usbd_cdc_if.h"
 #include "usb_device.h"
+#include "mech_flu.h"
 
 #include <string.h>
 
@@ -13,7 +14,6 @@ volatile PcUsbDebug g_pc_usb_debug;
 
 #if PC_LINK_ENABLE
 #include "IMU.h"
-#include "world_yaw.h"
 #define PC_USB_RX_CAPACITY 512U
 #define PC_USB_TX_PERIOD_MS 2U
 
@@ -29,28 +29,10 @@ static uint8_t tx[SP_VISION_TX_BYTES];
 static uint32_t last_tx;
 static uint32_t last_log;
 
-/*
- * Publish q in the small-yaw mechanical FLU frame, matching the frame used by
- * the yaw/pitch fields.  First restore the BMI088 raw package frame from the
- * solver frame, then right-multiply by q_z(180 deg) = [0, 0, 0, 1] because the
- * BMI088 raw frame and the small-yaw mechanical frame differ by 180 deg about Z.
- * For q_raw = (w, x, y, z), q_gimbal = (-z, y, -x, w).
- */
+/* Solver → mechanical FLU for MiniPC (same map as WorldYaw protocol pitch). */
 static void CopyVisionGimbalQuaternion(float out[4], const float solver_q[4])
 {
-    const float c = 0.70710678118654752440f;
-    const float w = solver_q[0];
-    const float x = solver_q[1];
-    const float y = solver_q[2];
-    const float z = solver_q[3];
-    const float raw_w = c * (w + z);
-    const float raw_x = c * (x - y);
-    const float raw_y = c * (x + y);
-    const float raw_z = c * (z - w);
-    out[0] = -raw_z;
-    out[1] = raw_y;
-    out[2] = -raw_x;
-    out[3] = raw_w;
+    MechFluFromSolverQ(solver_q, out);
 }
 
 void PcUsbReceiveISR(const uint8_t *bytes, uint32_t len)
@@ -188,15 +170,18 @@ void PcUsbTaskStep(void)
     snapshot = state;
     __set_PRIMASK(mask);
     if (!have_state) return;
-    /* Quaternion, Euler attitude and Euler rates all come from ONE fresh sample.
-     * The IMU follows Pitch: raw gyro Z is not the heading derivative. */
+    /* Euler yaw/pitch/rates are published by the gimbal loop with real pitch/small
+     * joints (PublishPcPose). Do NOT re-observe with joint=0 here — that breaks
+     * TX after board remount and fights the joint-aware pose used for control.
+     * Only refresh the quaternion to the mechanical FLU frame for MiniPC. */
     IMUAttitude_t attitude;
-    WorldYawPose pose;
-    if (!IMU_ReadAttitude(&attitude) ||
-        !WorldYawObserve(attitude.q, attitude.gyro, 0, 0, &pose)) return;
-    CopyVisionGimbalQuaternion(snapshot.q, attitude.q);
-    snapshot.yaw=pose.yaw;snapshot.yaw_vel=pose.yaw_rate;
-    snapshot.pitch=pose.pitch;snapshot.pitch_vel=pose.pitch_rate;
+    if (IMU_ReadAttitude(&attitude)) {
+        CopyVisionGimbalQuaternion(snapshot.q, attitude.q);
+    } else {
+        float solver_q[4];
+        memcpy(solver_q, snapshot.q, sizeof(solver_q));
+        CopyVisionGimbalQuaternion(snapshot.q, solver_q);
+    }
     if (!SpVisionEncodeState(&snapshot, tx)) return;
 
     mask = __get_PRIMASK();

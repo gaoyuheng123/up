@@ -49,9 +49,11 @@
 #define __HEAT_IMU 1  // 加热IMU(防止Debug时因断点导致pid失效产生过热，烧坏IMU)
 #define __IMU_CONTROL_TEMPERATURE 35 // (度)IMU目标控制温度
 
+/* C 板相对原标定位姿绕板法向（Z）旋转 180° 安装：
+ * 补偿后 INS 求解系与原先机械系约定一致，WorldYaw/Pitch 安装四元数不用改。 */
 #define __BOARD_INSTALL_SPIN_MATRIX    \
-{1.0f, 0.0f, 0.0f},                     \
-{0.0f, 1.0f, 0.0f},                     \
+{-1.0f, 0.0f, 0.0f},                    \
+{0.0f, -1.0f, 0.0f},                    \
 {0.0f, 0.0f, 1.0f} \
 
 // USB通信的部分选项

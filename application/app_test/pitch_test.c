@@ -1,8 +1,11 @@
 #include "pitch_test.h"
 
+#include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
 
+#include "CAN_cmd_lingzu.h"
+#include "bsp_log.h"
 #include "pid.h"
 #include "user_lib.h"
 #include "usbd_cdc_if.h"
@@ -194,22 +197,123 @@ void GimbalPositionHoldTestControlStep(Motor_s *yaw_6020, Motor_s *pitch_lingzu)
 void GimbalPositionHoldTestUsbTaskStep(void) { }
 #endif
 
+#if PITCH_LIMIT_TEST_ENABLE
+typedef struct {
+    float joint_now, joint_min, joint_max;
+    float raw_now, raw_min, raw_max;
+    uint32_t samples;
+    uint32_t last_log_ms;
+    bool have_sample;
+} PitchLimitStats_s;
+
+static PitchLimitStats_s pitch_limit_stats;
+
+static int32_t LimitMilli(float value)
+{
+    if (!isfinite(value)) return 0;
+    if (value > 100000.0f) value = 100000.0f;
+    if (value < -100000.0f) value = -100000.0f;
+    const float scaled = value * 1000.0f;
+    return (int32_t)(scaled >= 0.0f ? scaled + 0.5f : scaled - 0.5f);
+}
+
+void PitchLimitTestControlStep(void)
+{
+    /* 被动观测：握手进运控后只发零增益 MIT，手拨不顶力矩。 */
+    LingzuPitchSetObserveOnly(true);
+    LingzuPitchSetLinkOnline(true);
+    LingzuPitchClearImuTrack();
+    LingzuPitchStep(true, true, 0);
+
+    if (!LingzuPitchOnline()) return;
+
+    const float joint = LingzuPitchJointPosition();
+    const float raw = LingzuPitchMotorPosition();
+    if (!isfinite(joint) || !isfinite(raw)) return;
+
+    PitchLimitStats_s *s = &pitch_limit_stats;
+    s->joint_now = joint;
+    s->raw_now = raw;
+    if (!s->have_sample) {
+        s->joint_min = s->joint_max = joint;
+        s->raw_min = s->raw_max = raw;
+        s->have_sample = true;
+    } else {
+        if (joint < s->joint_min) s->joint_min = joint;
+        if (joint > s->joint_max) s->joint_max = joint;
+        if (raw < s->raw_min) s->raw_min = raw;
+        if (raw > s->raw_max) s->raw_max = raw;
+    }
+    s->samples++;
+
+    const uint32_t now = HAL_GetTick();
+    if ((uint32_t)(now - s->last_log_ms) < PITCH_LIMIT_LOG_PERIOD_MS) return;
+    s->last_log_ms = now;
+
+    const float soft_lo = s->joint_min + PITCH_LIMIT_SOFT_MARGIN_RAD;
+    const float soft_hi = s->joint_max - PITCH_LIMIT_SOFT_MARGIN_RAD;
+    LOGINFO(
+        "[pitch_lim] j=%d min=%d max=%d soft_lo=%d soft_hi=%d raw=%d rmin=%d rmax=%d n=%lu ready=%u",
+        (int)LimitMilli(s->joint_now), (int)LimitMilli(s->joint_min),
+        (int)LimitMilli(s->joint_max), (int)LimitMilli(soft_lo),
+        (int)LimitMilli(soft_hi), (int)LimitMilli(s->raw_now),
+        (int)LimitMilli(s->raw_min), (int)LimitMilli(s->raw_max),
+        (unsigned long)s->samples, (unsigned)LingzuPitchMitReady());
+}
+
+bool PitchLimitTestGetStats(float *joint_now, float *joint_min, float *joint_max,
+                            float *raw_now, float *raw_min, float *raw_max,
+                            uint32_t *samples)
+{
+    const PitchLimitStats_s *s = &pitch_limit_stats;
+    if (joint_now) *joint_now = s->joint_now;
+    if (joint_min) *joint_min = s->joint_min;
+    if (joint_max) *joint_max = s->joint_max;
+    if (raw_now) *raw_now = s->raw_now;
+    if (raw_min) *raw_min = s->raw_min;
+    if (raw_max) *raw_max = s->raw_max;
+    if (samples) *samples = s->samples;
+    return s->have_sample;
+}
+
 void PitchTestUsbTaskStep(void)
 {
-#if PITCH_LIMIT_TEST_ENABLE
-    extern float GetGimbalPitchMotorPosition(void);
-    float position = GetGimbalPitchMotorPosition();
-    if (!(position >= -100.0f && position <= 100.0f)) position = 0.0f;
-    const bool negative = position < 0.0f;
-    const float magnitude = negative ? -position : position;
-    const uint32_t scaled = (uint32_t)(magnitude * 100000.0f + 0.5f);
+    float joint_now = 0.0f, joint_min = 0.0f, joint_max = 0.0f;
+    float raw_now = 0.0f, raw_min = 0.0f, raw_max = 0.0f;
+    uint32_t samples = 0U;
+    if (!PitchLimitTestGetStats(&joint_now, &joint_min, &joint_max,
+                                &raw_now, &raw_min, &raw_max, &samples)) {
+        return;
+    }
+    /* VOFA FireWater：joint,min,max,soft_lo,soft_hi,raw,rmin,rmax,samples */
     char *buffer = pitch_test_tx_buffer[pitch_test_tx_buffer_index];
     const int length = snprintf(
-        buffer, PITCH_TEST_TX_BUFFER_SIZE, "pitch_pos:%s%lu.%05lu\r\n",
-        negative ? "-" : "", (unsigned long)(scaled / 100000U),
-        (unsigned long)(scaled % 100000U));
+        buffer, PITCH_TEST_TX_BUFFER_SIZE,
+        "%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%lu\n",
+        (long)LimitMilli(joint_now), (long)LimitMilli(joint_min),
+        (long)LimitMilli(joint_max),
+        (long)LimitMilli(joint_min + PITCH_LIMIT_SOFT_MARGIN_RAD),
+        (long)LimitMilli(joint_max - PITCH_LIMIT_SOFT_MARGIN_RAD),
+        (long)LimitMilli(raw_now), (long)LimitMilli(raw_min),
+        (long)LimitMilli(raw_max), (unsigned long)samples);
     if (length <= 0 || length >= (int)PITCH_TEST_TX_BUFFER_SIZE) return;
     if (CDC_Transmit_FS((uint8_t *)buffer, (uint16_t)length) == USBD_OK)
         pitch_test_tx_buffer_index ^= 1U;
-#endif
 }
+#else
+void PitchLimitTestControlStep(void) { }
+bool PitchLimitTestGetStats(float *joint_now, float *joint_min, float *joint_max,
+                            float *raw_now, float *raw_min, float *raw_max,
+                            uint32_t *samples)
+{
+    (void)joint_now;
+    (void)joint_min;
+    (void)joint_max;
+    (void)raw_now;
+    (void)raw_min;
+    (void)raw_max;
+    (void)samples;
+    return false;
+}
+void PitchTestUsbTaskStep(void) { }
+#endif

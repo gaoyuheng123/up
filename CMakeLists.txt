@@ -142,6 +142,8 @@ add_executable(StandardRobotpp_master
         application/gimbal/double_yaw_control.h
         application/gimbal/world_yaw.c
         application/gimbal/world_yaw.h
+        application/gimbal/world_pitch.c
+        application/gimbal/world_pitch.h
         application/IMU/IMU.h
         application/IMU/IMU_solve.c
         application/IMU/IMU_solve.h

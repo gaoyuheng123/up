@@ -118,6 +118,7 @@ void board_communication_task(void const * pvParameters)
     TickType_t last_wake = xTaskGetTickCount();
 
     while (1) {
+        CAN1_ServiceTx();
         CAN2_ServiceTx();
 #if ROBOT_BOARD_ROLE == BOARD_ROLE_CHASSIS
         PublishLowerBoardSnapshots();

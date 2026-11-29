@@ -51,24 +51,37 @@ int main(void)
     assert(CAN_SendTxMessage(&packet) == HAL_OK);
     now_ms = 9U; CAN2_ServiceTx(); assert(pending == 1U);
     now_ms = 10U; CAN2_ServiceTx(); assert(pending == 0U);
-    /* CAN1 hardware retries must not leave stale motor targets in full mailboxes. */
+
+    /* CAN1 soft reclaim at 5 ms so Pitch Ext frames are not starved by DJI retries. */
     packet.hcan = &hcan1;
+    can1_tx_expired = 0U;
     now_ms = 200U;
     assert(CAN_SendTxMessage(&packet) == HAL_OK);
     assert(CAN_SendTxMessage(&packet) == HAL_OK);
     assert(CAN_SendTxMessage(&packet) == HAL_OK);
-    now_ms = 219U;
+    now_ms = 204U;
     assert(CAN_SendTxMessage(&packet) == HAL_BUSY);
-    now_ms = 220U;
+    now_ms = 205U;
     assert(CAN_SendTxMessage(&packet) == HAL_OK);
-    assert(pending_can1 == 1U && pending == 0U);
+    assert(pending_can1 == 1U && can1_tx_expired >= 3U);
+
+    /* Hard service path still clears at 20 ms. */
+    pending_can1 = 0U;
+    can1_tx_expired = 0U;
+    now_ms = 300U;
+    assert(CAN_SendTxMessage(&packet) == HAL_OK);
+    assert(CAN_SendTxMessage(&packet) == HAL_OK);
+    assert(CAN_SendTxMessage(&packet) == HAL_OK);
+    now_ms = 319U; CAN1_ServiceTx(); assert(pending_can1 == 7U && can1_tx_expired == 0U);
+    now_ms = 320U; CAN1_ServiceTx(); assert(pending_can1 == 0U && can1_tx_expired == 3U);
+
+    /* Unsigned wrap: age from UINT32_MAX-9 to 9 is 19 ms >= soft 5 ms. */
     pending_can1 = 0U;
     now_ms = UINT32_MAX - 9U;
     assert(CAN_SendTxMessage(&packet) == HAL_OK);
     now_ms = 9U;
-    assert(CAN_SendTxMessage(&packet) == HAL_OK && pending_can1 == 3U);
-    now_ms = 10U;
-    assert(CAN_SendTxMessage(&packet) == HAL_OK && pending_can1 == 3U);
-    puts("PASS CAN1/CAN2: mailbox budget, expire old retries, fresh replacement, clock wrap");
+    assert(CAN_SendTxMessage(&packet) == HAL_OK && pending_can1 == 1U);
+
+    puts("PASS CAN1/CAN2: mailbox budget, soft/hard expire, fresh replacement, clock wrap");
     return 0;
 }

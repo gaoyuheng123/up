@@ -56,6 +56,13 @@ $worldExe = Join-Path $outputDir 'world-yaw.exe'
 if ($LASTEXITCODE -ne 0) { throw 'World yaw compile failed' }
 & $worldExe
 if ($LASTEXITCODE -ne 0) { throw 'World yaw tests failed' }
+$pitchWorldExe = Join-Path $outputDir 'world-pitch.exe'
+& $Compiler -std=c11 -O2 -Wall -Wextra -Werror @includes `
+    (Join-Path $PSScriptRoot 'test_world_pitch.c') `
+    (Join-Path $projectRoot 'application/gimbal/world_pitch.c') -lm -o $pitchWorldExe
+if ($LASTEXITCODE -ne 0) { throw 'World pitch compile failed' }
+& $pitchWorldExe
+if ($LASTEXITCODE -ne 0) { throw 'World pitch tests failed' }
 $attitudeExe = Join-Path $outputDir 'imu-attitude.exe'
 & $Compiler -std=c11 -O2 -Wall -Wextra -Werror @includes `
     (Join-Path $PSScriptRoot 'test_imu_attitude.c') `

@@ -306,6 +306,24 @@ void ShootSetMode(void)
     ShootTestApplyFrictionMode();
     return;
 #else
+    PcUsbSnapshot vision = {0};
+#if PC_LINK_ENABLE
+    PcUsbRead(&vision);
+#endif
+    bool visual_track = false;
+    bool visual_fire = false;
+#if PC_LINK_ENABLE
+    visual_track = vision.command_valid &&
+        (vision.command.mode == SP_VISION_AIM ||
+         vision.command.mode == SP_VISION_AIM_FIRE);
+    visual_fire = visual_track;
+#if GIMBAL_TYPE == GIMBAL_DOUBLE_YAW
+    visual_fire = visual_fire && GimbalVisionFireAllowed();
+#endif
+#else
+    visual_fire = GetScCmdFire();
+#endif
+
     if (VISION_REMOTE_INTERLOCK_ENABLE && SHOOT.rc == NULL) {
         ShootEnable(false);
         return;
@@ -316,7 +334,7 @@ void ShootSetMode(void)
     const bool mouse_left = VISION_REMOTE_INTERLOCK_ENABLE && SHOOT.rc != NULL &&
         SHOOT.rc->mouse.press_l != 0;
 
-    if (!VISION_REMOTE_INTERLOCK_ENABLE || switch_is_mid(shoot_switch)) {
+    if (visual_track || !VISION_REMOTE_INTERLOCK_ENABLE || switch_is_mid(shoot_switch)) {
         ShootEnable(true);
         ShootArm(true);
 
@@ -331,21 +349,8 @@ void ShootSetMode(void)
 
         const bool manual_continuous =
             mouse_left && SHOOT.runtime.mouse_hold_time >= SHOOT_SINGLE_HOLD_TIME_MS;
-        bool visual_fire = false;
-#if PC_LINK_ENABLE
-        PcUsbSnapshot vision = {0};
-        PcUsbRead(&vision);
-        visual_fire = vision.command_valid &&
-            vision.command.mode == SP_VISION_AIM_FIRE;
-#if GIMBAL_TYPE == GIMBAL_DOUBLE_YAW
-        visual_fire = visual_fire && GimbalVisionFireAllowed();
-#endif
-#else
-        visual_fire = GetScCmdFire();
-#endif
-        const bool auto_continuous = visual_fire &&
-            (!VISION_REMOTE_INTERLOCK_ENABLE ||
-             (SHOOT.rc != NULL && SHOOT.rc->mouse.press_r));
+        /* Armor detected by vision protocol -> directly run continuous shoot. */
+        const bool auto_continuous = visual_fire;
         ShootRequestContinuous(manual_continuous || auto_continuous);
     } else {
         /* 左拨杆只有中档使能发射机构；下档明确失能，上档保留并安全失能。 */
@@ -394,6 +399,7 @@ void ShootObserver(void)
 void ShootHandleException(void)
 {
     const uint32_t now = HAL_GetTick();
+    bool visual_track = false;
 
     SHOOT.runtime.fric_at_speed =
         fabsf(SHOOT.feedback.fric_speed_right) >= SHOOT.config.fric_ready_speed
@@ -405,7 +411,17 @@ void ShootHandleException(void)
     const bool motors_online = !SHOOT.fric_motor[0].offline
                                && !SHOOT.fric_motor[1].offline
                                && !SHOOT.trigger_motor.offline;
+ #if PC_LINK_ENABLE
+    {
+        PcUsbSnapshot vision = {0};
+        PcUsbRead(&vision);
+        visual_track = vision.command_valid &&
+            (vision.command.mode == SP_VISION_AIM ||
+             vision.command.mode == SP_VISION_AIM_FIRE);
+    }
+#endif
     const bool remote_interlock_ok = !VISION_REMOTE_INTERLOCK_ENABLE ||
+        visual_track ||
         (!toe_is_error(DBUS_TOE) && SHOOT.rc != NULL &&
          switch_is_mid(SHOOT.rc->rc.s[SHOOT_MODE_CHANNEL]));
 

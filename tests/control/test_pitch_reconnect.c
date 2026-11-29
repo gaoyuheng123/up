@@ -70,16 +70,16 @@ int main(void)
     assert(clear_frames > 0U && enable_frames > 0U && motion_frames > 0U);
     assert(parameter_reads == 0U && drive_mode == LINGZU_MODE_MOTION);
     assert(gain_frames > 0U && LingzuPitchOnline());
-    assert(last_position < GIMBAL_EL05_PITCH_ZERO_RAD + 0.2f);
-    for (unsigned i = 0; i < 300U; ++i) {
-        const float before = last_position;
-        Step();
-        /* Production homing cap is 2 rad/s; the previous 0.25 expectation
-         * predates that configuration. Keep checking the decoded wire step. */
-        assert(fabsf(last_position - before) <= HOME_MAX_SPEED_RAD_S * 0.010f + 0.001f);
-    }
-    assert(fabsf(LingzuPitchJointPosition()) <= 0.025f && last_kp > 0.0f);
-    assert(home_reached);
+    /* Cold start snaps MIT hold to current pose (no yank-to-zero). */
+    assert(fabsf(last_position - (GIMBAL_EL05_PITCH_ZERO_RAD + 0.2f)) < 0.02f);
+    assert(home_reached && last_kp > 0.0f);
+    assert(fabsf(LingzuPitchJointPosition() - 0.2f) < 0.025f);
+    /* After ready, joint target + velocity command MIT rate. */
+    LingzuPitchSetJointTarget(GIMBAL_UPPER_LIMIT_PITCH);
+    LingzuPitchSetJointVelocity(2.0f);
+    LingzuPitchSetJointTarget(0.0f);
+    LingzuPitchSetJointVelocity(0.0f);
+    Step();
     /* Decode the transmitted MIT frame: sign, magnitude, neutral and end stops. */
     LingzuPitchSetJointVelocity(1.0f);
     Step();

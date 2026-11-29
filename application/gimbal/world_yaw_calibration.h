@@ -1,10 +1,11 @@
 #ifndef WORLD_YAW_CALIBRATION_H
 #define WORLD_YAW_CALIBRATION_H
 #include "world_yaw.h"
+#include "world_pitch.h"
 
-/* Provisional low-gain profile for bench bring-up only.
- * Not a measured plant model: expect lag and limited tracking authority.
- * Replace with tools/fit_world_yaw.py + measured PID/braking before competition. */
+/* Bring-up profile aligned with QDU-Robomaster/Gimbal defaults:
+ * j_yaw / yaw_k start at 0; tracking relies on IMU cascade PID first.
+ * Raise j_yaw (inertia) and tune yaw_k (damping) after the rate loop is stable. */
 #ifndef DOUBLE_YAW_WORLD_CONFIG
 #define DOUBLE_YAW_WORLD_CONFIG                         \
     {                                                   \
@@ -19,10 +20,26 @@
         .brake_accel = 4.0f,                            \
         .joint_limit = 1.22173048f,                     \
         .joint_margin = 0.10f,                          \
-        .ks = 0.0f,                                     \
-        .kv = 0.0f,                                     \
-        .ka = 50.0f,                                    \
+        .j_yaw = 0.0f,                                  \
+        .yaw_k = 0.0f,                                  \
     }
 #endif
 static const WorldYawConfig double_yaw_world_config = DOUBLE_YAW_WORLD_CONFIG;
+
+/* Pitch outer loop: Quaternion-EKF feedback + MPC pitch/rate/accel.
+ * j_pitch starts at 0 (same bring-up policy as j_yaw).
+ * angle_kp: 下行 SIGN 补偿期间先降到 3.0，减轻过冲点头。 */
+#ifndef DOUBLE_YAW_WORLD_PITCH_CONFIG
+#define DOUBLE_YAW_WORLD_PITCH_CONFIG                   \
+    {                                                   \
+        .calibrated = true,                             \
+        .angle_kp = 3.0f,                               \
+        .world_rate_max = 4.0f,                         \
+        .world_accel_max = 12.0f,                       \
+        .joint_limit = 0.492f,                          \
+        .joint_margin = 0.080f,                         \
+        .j_pitch = 0.0f,                                \
+    }
+#endif
+static const WorldPitchConfig double_yaw_world_pitch_config = DOUBLE_YAW_WORLD_PITCH_CONFIG;
 #endif

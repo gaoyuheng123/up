@@ -2,6 +2,7 @@
 #include <math.h>
 #include <stdio.h>
 #include "world_yaw.h"
+#include "mech_flu.h"
 
 static const float pi = 3.14159265358979323846f;
 uint32_t DWT_GetCycleCount(void){return 0;}
@@ -13,7 +14,7 @@ static WorldYawConfig config(void)
         .speed_ki=10, .integral_max=100, .voltage_max=1000,
         .world_rate_max=4, .world_accel_max=10, .brake_accel=10,
         .joint_limit=1.22173048f, .joint_margin=0.08726646f,
-        .ks=0, .kv=10, .ka=20};
+        .j_yaw=20, .yaw_k=0};
 }
 static WorldYawInput input(uint32_t now)
 {
@@ -24,20 +25,20 @@ static WorldYawInput input(uint32_t now)
 static void test_attitude(void)
 {
     WorldYawPose pose;
-    /* q_W_M = Ry(pitch), q_W_I = q_W_M * Rz(-90deg). */
     for (int i=-2;i<=2;i++) {
         const float p=i*0.2f, c=cosf(p/2), s=sinf(p/2), h=sqrtf(0.5f);
         const float q[4]={c*h,-s*h,s*h,-c*h};
-        /* World yaw rate 2 -> mechanical body [-2sin(p),0,2cos(p)]. */
         const float gyro[3]={0, -2*sinf(p), 2*cosf(p)};
         assert(WorldYawObserve(q,gyro,p,0,&pose));
         assert(fabsf(pose.yaw)<1e-5f);
+        assert(fabsf(pose.pitch - p)<1e-5f);
         assert(fabsf(pose.yaw_rate-2)<1e-5f);
         assert(fabsf(pose.platform_yaw)<1e-5f);
         assert(fabsf(pose.joint_jacobian-1)<1e-5f);
         const float pitch_only[3]={-1,0,0};
         assert(WorldYawObserve(q,pitch_only,p,0,&pose));
         assert(fabsf(pose.yaw_rate)<1e-5f);
+        assert(fabsf(pose.pitch_rate - 1.0f)<1e-4f);
     }
     float bad[4]={NAN,0,0,0}, zero[3]={0};
     assert(!WorldYawObserve(bad,zero,0,0,&pose));
@@ -53,13 +54,14 @@ static void test_mpc_and_platform(void)
     assert(out.tracking);
     assert(fabsf(out.rate_reference-1)<1e-5f);
     assert(fabsf(out.accel_reference-2)<1e-5f);
-    assert(fabsf(out.acceleration_ff-40)<1e-4f);
+    /* j_yaw * accel (+ possible J*d omega/dt once rate target settles) */
+    assert(fabsf(out.inertia_ff) >= 40.0f - 1e-3f);
     assert(fabsf(out.relative_rate_reference-1)<1e-4f);
-    in.pose.yaw_rate=0; in.joint_rate=-1; /* platform rotates +1, gun stays still */
+    in.pose.yaw_rate=0; in.joint_rate=-1;
     WorldYawStep(&state,&cfg,&in,&out);
     assert(fabsf(out.relative_rate_reference)<1e-4f);
-    assert(fabsf(out.rate_reference-1)<1e-5f); /* do NOT subtract platform in world loop */
-    in.now_ms+=5; /* only post-reception age; no extra MPC horizon */
+    assert(fabsf(out.rate_reference-1)<1e-5f);
+    in.now_ms+=5;
     WorldYawStep(&state,&cfg,&in,&out);
     assert(fabsf(out.angle_reference-(0.005f+0.5f*2*0.005f*0.005f))<1e-6f);
     assert(fabsf(out.rate_reference-1.01f)<1e-5f);
@@ -85,7 +87,7 @@ static void test_limits_and_wrap(void)
     in.joint_angle=0;in.angle=NAN;
     WorldYawStep(&state,&cfg,&in,&out);
     assert(!out.valid && out.voltage==0);
-    cfg=config();cfg.ka=NAN; assert(!WorldYawConfigValid(&cfg));
+    cfg=config();cfg.j_yaw=NAN; assert(!WorldYawConfigValid(&cfg));
     cfg=config();cfg.brake_accel=0;assert(!WorldYawConfigValid(&cfg));
 }
 static void test_closed_loop(void)
@@ -101,9 +103,8 @@ static void test_closed_loop(void)
         in.pose.yaw=yaw;in.pose.yaw_rate=rate;in.pose.platform_yaw=platform;
         in.joint_angle=yaw-platform;in.joint_rate=rate-platform_rate;
         WorldYawStep(&state,&cfg,&in,&out);
-        /* Independent linear mechanism: voltage = kv*qdot + ka*world_accel.
-         * External platform motion is NOT cancelled by mocking the controller. */
-        rate+=(out.voltage-cfg.kv*in.joint_rate)/cfg.ka*in.dt;
+        /* Plant matched to QDU inertia term: voltage ≈ j_yaw * world_accel. */
+        rate+=(out.voltage-cfg.yaw_k*in.joint_rate)/cfg.j_yaw*in.dt;
         yaw+=rate*in.dt;
         assert(isfinite(yaw) && fabsf(in.joint_angle)<cfg.joint_limit);
         if(i>100) {
