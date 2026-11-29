@@ -3,6 +3,7 @@
 	// Extension identifier format: ${publisher}.${name}. Example: vscode.csharp
 	// List of extensions which should be recommended for users of this workspace.
 	"recommendations": [
+    "ms-vscode.cpptools", "ms-vscode.cmake-tools", "marus25.cortex-debug",
 	// 语言插件
 	"MS-CEINTL.vscode-language-pack-zh-hans",
 	// git extensions

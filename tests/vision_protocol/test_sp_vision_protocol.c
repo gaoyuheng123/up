@@ -1,4 +1,5 @@
 #include "sp_vision_protocol.h"
+#include "CRC8_CRC16.h"
 
 #include <assert.h>
 #include <math.h>
@@ -40,6 +41,8 @@ int main(void)
     assert(command.mode == SP_VISION_AIM);
     assert(fabsf(command.yaw - 0.10f) < 1e-6f);
     assert(fabsf(command.pitch + 0.05f) < 1e-6f);
+    assert(fabsf(command.yaw_vel - 0.20f) < 1e-6f);
+    assert(fabsf(command.yaw_acc - 0.30f) < 1e-6f);
     assert(!SpVisionCommandRead(&parser, 220U, &command));
 
     SpVisionParserFeed(&parser, search_frame, sizeof(search_frame), 221U);
@@ -58,6 +61,24 @@ int main(void)
     SpVisionParserFeed(&parser, corrupt, sizeof(corrupt), 223U);
     assert(parser.command_count == accepted);
     assert(parser.crc_errors != 0U);
+    /* Even unused mode3 fields must not inject NaN/Inf through the parser. */
+    uint8_t invalid[SP_VISION_RX_BYTES];
+    memcpy(invalid,search_frame,sizeof(invalid));
+    const float nan_value=NAN;
+    memcpy(invalid+11,&nan_value,sizeof(nan_value));
+    append_CRC16_check_sum(invalid,sizeof(invalid));
+    SpVisionParserFeed(&parser,invalid,sizeof(invalid),224U);
+    assert(parser.command_count==accepted && parser.invalid_frames==1);
+    const float inf_value=INFINITY;
+    memcpy(invalid+11,&inf_value,sizeof(inf_value));
+    append_CRC16_check_sum(invalid,sizeof(invalid));
+    SpVisionParserFeed(&parser,invalid,sizeof(invalid),225U);
+    assert(parser.command_count==accepted && parser.invalid_frames==2);
+    uint8_t joined[2*SP_VISION_RX_BYTES];
+    memcpy(joined,search_frame,SP_VISION_RX_BYTES);
+    memcpy(joined+SP_VISION_RX_BYTES,aim_frame,SP_VISION_RX_BYTES);
+    SpVisionParserFeed(&parser,joined,sizeof(joined),226U);
+    assert(parser.command_count==accepted+2 && parser.command.mode==SP_VISION_AIM);
 
     const SpGimbalState state = {
         .mode = SP_VISION_AIM,

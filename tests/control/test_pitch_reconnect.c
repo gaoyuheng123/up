@@ -74,7 +74,9 @@ int main(void)
     for (unsigned i = 0; i < 300U; ++i) {
         const float before = last_position;
         Step();
-        assert(fabsf(last_position - before) <= 0.25f * 0.010f + 0.001f);
+        /* Production homing cap is 2 rad/s; the previous 0.25 expectation
+         * predates that configuration. Keep checking the decoded wire step. */
+        assert(fabsf(last_position - before) <= HOME_MAX_SPEED_RAD_S * 0.010f + 0.001f);
     }
     assert(fabsf(LingzuPitchJointPosition()) <= 0.025f && last_kp > 0.0f);
     assert(home_reached);

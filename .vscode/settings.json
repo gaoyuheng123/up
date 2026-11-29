@@ -113,7 +113,7 @@
         "ahrs_middleware.h": "c",
         "can_cmd_supcap.h": "c",
         "supcap.h": "c",
-        "bsp_servo_pwm.h": "c"
+        "bsp_servo_pwm.h": "c",
         "usb.h": "c",
         "robot_param_balanced_infantry_gimbal.h": "c"
     },
@@ -123,4 +123,8 @@
         "editor.formatOnSave": true
     },
     "C_Cpp.formatting": "default",
+    "cmake.cmakePath": "D:/Codex/toolchains/stm32/cmake/cmake-3.31.11-windows-x86_64/bin/cmake.exe",
+    "cmake.configureOnOpen": false,
+    "terminal.integrated.defaultProfile.windows": "PowerShell",
+    "terminal.integrated.profiles.windows": { "PowerShell": { "path": "C:/Program Files/PowerShell/7/pwsh.exe" } },
 }
