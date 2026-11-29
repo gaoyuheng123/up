@@ -271,6 +271,7 @@ static HAL_StatusTypeDef failed_status;
 static float pitch_position;
 static float pitch_joint_target;
 static float pitch_joint_velocity;
+static float pitch_torque_ff;
 static bool pitch_position_seen, board_link_online;
 static bool startup_retry_pending, neutral_timing, home_settling, home_reached;
 static uint32_t startup_retry_since, neutral_since, last_stop, last_status;
@@ -326,7 +327,13 @@ void LingzuPitchSetJointTarget(float target_rad)
 void LingzuPitchSetJointVelocity(float velocity_rad_s)
 {
     pitch_joint_velocity = isfinite(velocity_rad_s) ?
-        fmaxf(-DOUBLE_YAW_PITCH_RC_MAX_RATE, fminf(DOUBLE_YAW_PITCH_RC_MAX_RATE, velocity_rad_s)) : 0.0f;
+        fmaxf(-DOUBLE_YAW_PITCH_JOINT_VEL_MAX,
+              fminf(DOUBLE_YAW_PITCH_JOINT_VEL_MAX, velocity_rad_s)) : 0.0f;
+}
+void LingzuPitchSetTorqueFeedforward(float torque_nm)
+{
+    if (!isfinite(torque_nm)) return;
+    pitch_torque_ff = fmaxf(LINGZU_TORQUE_MIN, fminf(LINGZU_TORQUE_MAX, torque_nm));
 }
 static HAL_StatusTypeDef ZeroOutput(void)
 {
@@ -427,7 +434,7 @@ static void RunMotor(const PitchReply *reply, uint32_t now)
         joint_velocity = 0.0f;
     }
     const float target_velocity = motor.direction * joint_velocity;
-    const HAL_StatusTypeDef status = LingzuControl(&motor, GIMBAL_PITCH_MOTION_TORQUE_FF,
+    const HAL_StatusTypeDef status = LingzuControl(&motor, pitch_torque_ff,
         next, target_velocity, GIMBAL_PITCH_MOTION_KP, GIMBAL_PITCH_MOTION_KD);
     if (status == HAL_OK) {
         motor.set.pos = next;
@@ -529,6 +536,7 @@ void LingzuPitchInit(void)
     replies = (PitchReply){0};
     pitch_joint_target = 0.0f;
     pitch_joint_velocity = 0.0f;
+    pitch_torque_ff = GIMBAL_PITCH_MOTION_TORQUE_FF;
     state = failed_phase = WAIT_NEUTRAL;
     failed_status = HAL_OK;
     startup_retry_pending = neutral_timing = false;

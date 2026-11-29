@@ -299,6 +299,8 @@
 /* 右摇杆纵向累加 Pitch 关节目标，并作为 MIT 目标速度；满杆 2.00 rad/s。 */
 #define DOUBLE_YAW_PITCH_RC_CHANNEL RC_CH_RIGHT_VERTICAL
 #define DOUBLE_YAW_PITCH_RC_MAX_RATE 2.00f
+/* MIT 关节速度指令上限（含视觉速度前馈）；遥控仍受上面 RC_MAX_RATE 限制。 */
+#define DOUBLE_YAW_PITCH_JOINT_VEL_MAX 5.0f
 //yaw pid parameters ---------------------
 #define DOUBLE_YAW_REFERENCE_SLEW 9.1f// 角度环 slew 系数
 #define DOUBLE_YAW_SPEED_MAX 7.8f// 速度环输出上限(最大角速度)
@@ -321,6 +323,14 @@
 #define DOUBLE_YAW_IMU_YAW_SIGN 1.0f
 /* 实机标定：MiniPC主自瞄Yaw误差与小Yaw机械闭环同向；仅作用于mode 1/2。 */
 #define DOUBLE_YAW_VISION_YAW_SIGN (1.0f)
+/* 视觉Pitch相对误差映射为 joint -= (cmd - vision)，速度/加速度前馈同号取负。 */
+#define DOUBLE_YAW_VISION_PITCH_SIGN (-1.0f)
+/* 层级前馈：v_ref += kv*vel_ff，I_cmd/τ += ka*acc_ff。
+ * kv 理论值 1.0；ka 实车从小往大调（Yaw 为 GM6020 原始电流单位/(rad/s^2)，
+ * Pitch 为 N·m/(rad/s^2)）。ka 默认 0，只接线不发力。 */
+#define DOUBLE_YAW_VISION_VEL_FF_KV (1.0f)
+#define DOUBLE_YAW_VISION_YAW_ACC_FF_KA (0.0f)
+#define DOUBLE_YAW_VISION_PITCH_ACC_FF_KA (0.0f)
 #define DOUBLE_YAW_GYRO_VARIANCE 0.00001f
 #define DOUBLE_YAW_BIAS_VARIANCE 0.000001f
 #define DOUBLE_YAW_ENCODER_VARIANCE 0.000004f

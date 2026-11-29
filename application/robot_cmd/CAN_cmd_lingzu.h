@@ -46,6 +46,8 @@ bool LingzuPitchOnline(void);
 void LingzuPitchInit(void);
 void LingzuPitchSetJointTarget(float target_rad);
 void LingzuPitchSetJointVelocity(float velocity_rad_s);
+/* MIT 力矩前馈（N·m），默认重力补偿；视觉加速度前馈叠在这上面。 */
+void LingzuPitchSetTorqueFeedforward(float torque_nm);
 void LingzuPitchStep(bool online, bool control_allowed, int16_t stick);
 float LingzuPitchJointPosition(void);
 float LingzuPitchMotorPosition(void);
