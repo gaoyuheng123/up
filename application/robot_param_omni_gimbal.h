@@ -318,10 +318,10 @@
 #define DOUBLE_YAW_IMU_YAW_SIGN 1.0f
 /* 实机标定：MiniPC主自瞄Yaw误差与小Yaw机械闭环同向；仅作用于mode 1/2。 */
 #define DOUBLE_YAW_VISION_YAW_SIGN (1.0f)
-/* Pitch：上行 q/FLU 下正上负；MiniPC 角目标需 SIGN 取反。
- * vel/acc 方向与角同号（再取反），但满幅会点头 → 用 FF_SCALE 衰减。 */
-#define DOUBLE_YAW_VISION_PITCH_SIGN (-1.0f)
-#define DOUBLE_YAW_VISION_PITCH_FF_SCALE (0.25f)
+/* 机械 FLU：枪管 +X、左 +Y、上 +Z。ZYX pitch 低头为正。
+ * 上行 q/euler 与下行 pitch/vel/acc 同一套，不再取反。
+ * 关节与 imu 同号。 */
+#define DOUBLE_YAW_VISION_PITCH_SIGN (1.0f)
 #define DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN (1.0f)
 #define DOUBLE_YAW_GYRO_VARIANCE 0.00001f
 #define DOUBLE_YAW_BIAS_VARIANCE 0.000001f

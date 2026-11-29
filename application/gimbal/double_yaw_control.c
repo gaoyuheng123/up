@@ -361,12 +361,8 @@ static void UpdateManualPitchTarget(void)
 #else
     double_yaw.pitch_velocity_joint = pitch_axis * DOUBLE_YAW_PITCH_RC_MAX_RATE;
 #if PC_LINK_ENABLE
-    /* IMU-space reference for WorldPitch; encoder joint target kept as soft limit mirror. */
-    if (double_yaw.world_pose_valid) {
-        if (!double_yaw.manual_pitch_imu_ref_valid) {
-            double_yaw.manual_pitch_imu_ref = double_yaw.world_pose.pitch;
-            double_yaw.manual_pitch_imu_ref_valid = true;
-        }
+    /* 参考在 GimbalReference 里被置为 FLU 水平 0，这里只积分摇杆。 */
+    if (double_yaw.world_pose_valid && double_yaw.manual_pitch_imu_ref_valid) {
         /* Stick + → joint +（低头）；imu 同号，IMU_TO_JOINT=+1。 */
         const float imu_stick_rate =
             DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN * double_yaw.pitch_velocity_joint;
@@ -418,6 +414,22 @@ static void RunWorldPitchCommand(float angle, float rate, float accel,
     WorldPitchStep(&double_yaw.world_pitch, &double_yaw_world_pitch_config, &input,
                    &double_yaw.world_pitch_output);
     double_yaw.pitch_imu_cmd_active = double_yaw.world_pitch_output.valid;
+}
+
+/* 上电与手动：IMU pitch 参考从 FLU 水平 0 起，不锁重力下垂角。 */
+static void RunManualPitchImu(void)
+{
+#if !DOUBLE_YAW_PITCH_RC_POSITION_MODE
+    if (!double_yaw.world_pose_valid) return;
+    if (!double_yaw.manual_pitch_imu_ref_valid) {
+        double_yaw.manual_pitch_imu_ref = 0.0f;
+        double_yaw.manual_pitch_imu_ref_valid = true;
+    }
+    /* 摇杆已积进角度，这里速度给 0，避免和角度积分重复。 */
+    RunWorldPitchCommand(double_yaw.manual_pitch_imu_ref, 0.0f, 0.0f, true, false);
+#else
+    (void)0;
+#endif
 }
 #endif
 
@@ -686,13 +698,11 @@ static bool ApplyVisionCommand(void)
         }
         if (double_yaw.world_pose_valid) {
             if (aiming) {
-                /* 角 ×SIGN；vel/acc 取反后 ×FF_SCALE（满幅同号正确但点头）。 */
+                /* 下行与上行同一套：低头为正。角/速度/加速度同号直通。 */
                 RunWorldPitchCommand(
                     DOUBLE_YAW_VISION_PITCH_SIGN * command->pitch,
-                    DOUBLE_YAW_VISION_PITCH_SIGN * DOUBLE_YAW_VISION_PITCH_FF_SCALE *
-                        command->pitch_vel,
-                    DOUBLE_YAW_VISION_PITCH_SIGN * DOUBLE_YAW_VISION_PITCH_FF_SCALE *
-                        command->pitch_acc,
+                    DOUBLE_YAW_VISION_PITCH_SIGN * command->pitch_vel,
+                    DOUBLE_YAW_VISION_PITCH_SIGN * command->pitch_acc,
                     true, true);
                 double_yaw.manual_pitch_imu_ref =
                     double_yaw.world_pitch_output.angle_reference;
@@ -924,6 +934,10 @@ void GimbalReference(void)
     if (double_yaw.home_state != DOUBLE_YAW_HOME_READY) {
         double_yaw.command_valid = false;
         double_yaw.active = false;
+#if PC_LINK_ENABLE
+        /* 小 yaw 还在回中时，pitch 已经用 IMU 回到水平。 */
+        RunManualPitchImu();
+#endif
         return;
     }
     double_yaw.active =
@@ -969,14 +983,9 @@ void GimbalReference(void)
         double_yaw.search_latched = false;
         double_yaw.last_visual_mode = SP_VISION_IDLE;
 #endif
-        /* Pitch 目标已在上方按遥控更新；此处只算 yaw。
-         * 位置遥控诊断：不走 WorldPitch，SendCmd 用关节 MIT 隔离 IMU。 */
-#if PC_LINK_ENABLE && !DOUBLE_YAW_PITCH_RC_POSITION_MODE
-        if (double_yaw.world_pose_valid && double_yaw.manual_pitch_imu_ref_valid) {
-            /* Stick rate already integrated into manual_pitch_imu_ref; pass rate=0
-             * here so WorldPitch does not double-count velocity vs angle. */
-            RunWorldPitchCommand(double_yaw.manual_pitch_imu_ref, 0.0f, 0.0f, true, false);
-        }
+        /* 手动 pitch 由 IMU 闭环跟踪参考（上电为 0）。位置遥控诊断才走关节 MIT。 */
+#if PC_LINK_ENABLE
+        RunManualPitchImu();
 #endif
         /* Positive horizontal input commands clockwise (negative yaw). */
         const bool keyboard = switch_is_up(double_yaw.rc.rc.s[RC_SW_LEFT]);
@@ -1077,7 +1086,7 @@ void GimbalSendCmd(void)
 #else
     /* Pitch：IMU EKF 外环 + MPC/遥控参考；MIT 仅执行。无有效姿态时退回关节目标。 */
     LingzuPitchSetLinkOnline(true);
-    /* Cold/brown-out rearm: joint target starts at 0; snap to live pose once MIT ready. */
+    /* 姿态无效时关节环保持上电位置，避免用编码器零点代替 IMU 水平。 */
     {
         static bool pitch_joint_synced;
         if (!LingzuPitchMitReady()) {
@@ -1089,6 +1098,8 @@ void GimbalSendCmd(void)
     }
 #if PC_LINK_ENABLE
     if (double_yaw.pitch_imu_cmd_active && double_yaw.world_pitch_output.valid) {
+        /* 掉回关节环时保持 IMU 已经到达的位置，而不是上电时的下垂角。 */
+        double_yaw.pitch_target_joint = LingzuPitchJointPosition();
         LingzuPitchSetImuTrack(double_yaw.world_pitch_output.imu_error,
                                double_yaw.world_pitch_output.rate_cmd,
                                double_yaw.world_pitch_output.torque_ff);

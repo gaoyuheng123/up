@@ -464,15 +464,14 @@ static void RunMotor(const PitchReply *reply, uint32_t now)
     const float joint_position = motor.direction * RelativeToZero(pitch_position);
     const float velocity = DecodeCenteredFeedback(reply->velocity_raw, LINGZU_FEEDBACK_SPEED_LIMIT);
     if (!home_reached) {
-        /* Snap joint target to current pose so a cold start / brown-out does not
-         * yank toward the uninitialized 0 rad target. */
+        /* 关节环只在 IMU 姿态尚未参与时保住当前位置。回水平由 WorldPitch 闭环完成。 */
         home_reached = true;
         home_settling = false;
         pitch_joint_target = joint_position;
         pitch_joint_velocity = 0.0f;
         motor.set.pos = pitch_position;
         motor.set.vel = 0.0f;
-        LOGINFO("EL05 MIT ready: joint=%d mrad (hold current, no yank-to-zero)",
+        LOGINFO("EL05 MIT ready: joint=%d mrad (hold until IMU pitch loop)",
             (int)(joint_position * 1000.0f));
     }
     (void)velocity;
@@ -639,7 +638,7 @@ void LingzuPitchStep(bool online, bool control_allowed, int16_t stick)
             motor.set.pos = pitch_position;
             last_control = last_motion_queued = home_started_at = now;
             home_settling = home_reached = false;
-            LOGINFO("EL05 armed in motion mode; hold current joint (no yank-to-zero)");
+            LOGINFO("EL05 armed in motion mode; hold joint until IMU pitch loop");
         } else if ((uint32_t)(now - enable_sent_at) >= FEEDBACK_TIMEOUT_MS + HANDSHAKE_PERIOD_MS) {
             failed_phase = WAIT_RUNNING;
             failed_status = HAL_TIMEOUT;
