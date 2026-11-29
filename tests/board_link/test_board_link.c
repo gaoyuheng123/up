@@ -79,14 +79,25 @@ static void CheckCodec(void)
            navigation_decoded.wz_rad_s == 1.5f);
     bytes[6] |= 0x08U;
     assert(!BoardLinkUnpackNavigation(bytes, &navigation_decoded));
-    BigYawFeedback_t feedback = {.heading_rad = 3.1415926f, .relative_angle_rad = -0.25f,
-        .platform_rate_rad_s = 1.23f, .flags = BIG_YAW_FEEDBACK_VALID | BIG_YAW_MOTOR_ONLINE};
+    BigYawFeedback_t feedback = {.chassis_rate_rad_s = 1.75f, .relative_angle_rad = -0.25f,
+        .platform_rate_rad_s = 1.23f,
+        .flags = BIG_YAW_FEEDBACK_VALID | BIG_YAW_MOTOR_ONLINE |
+                 BIG_YAW_RATE_VALID | BIG_YAW_RATE_DEGRADED};
     BigYawFeedback_t decoded;
     assert(BoardLinkPackFeedback(&feedback, bytes));
     assert(BoardLinkUnpackFeedback(bytes, &decoded));
-    assert(fabsf(decoded.heading_rad - feedback.heading_rad) < 0.00006f);
-    feedback.heading_rad = NAN;
+    assert(fabsf(decoded.chassis_rate_rad_s - feedback.chassis_rate_rad_s) < 0.0006f);
+    assert((decoded.flags & (BIG_YAW_RATE_VALID | BIG_YAW_RATE_DEGRADED)) ==
+           (BIG_YAW_RATE_VALID | BIG_YAW_RATE_DEGRADED));
+    feedback.chassis_rate_rad_s = NAN;
     assert(!BoardLinkPackFeedback(&feedback, bytes));
+    BigYawCommand_t command = {.relative_target_rad = -1.25f,
+        .request = BIG_YAW_REQUEST_AIM, .valid = true};
+    BigYawCommand_t command_decoded;
+    assert(BoardLinkPackYawCommand(&command, bytes));
+    assert(BoardLinkUnpackYawCommand(bytes, &command_decoded));
+    assert(command_decoded.valid &&
+           fabsf(command_decoded.relative_target_rad + 1.25f) < 0.00006f);
     BoardRefereeState_t referee = {.shooter_heat = 12, .shooter_heat_limit = 200,
         .bullet_speed_m_s = 23.45f, .team_color = 1U, .valid = true};
     BoardRefereeState_t referee_decoded;

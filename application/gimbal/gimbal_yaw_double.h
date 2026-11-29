@@ -24,7 +24,6 @@
 #define BIG_YAW_MECHANICAL_ZERO_XOUT_RAD (-0.0859029293f)
 
 #define BIG_YAW_ANGLE_KP 8.0f
-#define BIG_YAW_MAX_WORLD_RATE_RAD_S 2.0f
 #define BIG_YAW_REFERENCE_RATE_RAD_S 1.0f
 #define BIG_YAW_SPEED_MAX_RAD_S 5.0f
 #define BIG_YAW_MOTOR_SIGN (CHASSIS_GIMBAL_YAW_SIGN * BIG_YAW_DIRECTION)
@@ -45,13 +44,13 @@ typedef enum {
 } BigYawHomeState_e;
 
 typedef struct {
-    float heading_rad;
+    float chassis_rate_rad_s;
     float relative_angle_rad;
     float platform_rate_rad_s;
     float accumulated_angle_rad;
     float target_rad;
     float reference_rad;
-    float world_rate_target_rad_s;
+    float joint_rate_target_rad_s;
     float motor_rate_target_rad_s;
     uint32_t last_update_ms;
     uint8_t driver_state;

@@ -116,11 +116,12 @@ bool BoardLinkUnpackStatus(const uint8_t data[8], BoardControlStatus_t *value)
 
 bool BoardLinkPackFeedback(const BigYawFeedback_t *value, uint8_t data[8])
 {
-    if (value == NULL || data == NULL || (value->flags & ~7U) ||
-        !AngleValid(value->heading_rad) || !AngleValid(value->relative_angle_rad)) return false;
+    if (value == NULL || data == NULL || (value->flags & ~63U) ||
+        !isfinite(value->chassis_rate_rad_s) ||
+        !AngleValid(value->relative_angle_rad)) return false;
 
     memset(data, 0, 8);
-    if (!PutScaled(data, value->heading_rad, DUAL_YAW_ANGLE_SCALE) ||
+    if (!PutScaled(data, value->chassis_rate_rad_s, DUAL_YAW_RATE_SCALE) ||
         !PutScaled(data + 2, value->relative_angle_rad, DUAL_YAW_ANGLE_SCALE) ||
         !PutScaled(data + 4, value->platform_rate_rad_s, DUAL_YAW_RATE_SCALE)) return false;
     data[6] = value->flags | DUAL_YAW_WIRE_V2;
@@ -131,16 +132,16 @@ bool BoardLinkPackFeedback(const BigYawFeedback_t *value, uint8_t data[8])
 bool BoardLinkUnpackFeedback(const uint8_t data[8], BigYawFeedback_t *value)
 {
     if (data == NULL || value == NULL || !(data[6] & DUAL_YAW_WIRE_V2) ||
-        (data[6] & ~0x87U)) return false;
+        (data[6] & ~0xBFU)) return false;
 
     BigYawFeedback_t next = {
-        .heading_rad = GetScaled(data, DUAL_YAW_ANGLE_SCALE),
+        .chassis_rate_rad_s = GetScaled(data, DUAL_YAW_RATE_SCALE),
         .relative_angle_rad = GetScaled(data + 2, DUAL_YAW_ANGLE_SCALE),
         .platform_rate_rad_s = GetScaled(data + 4, DUAL_YAW_RATE_SCALE),
-        .flags = data[6] & 7U,
+        .flags = data[6] & 63U,
         .seq = data[7]
     };
-    if (!AngleValid(next.heading_rad) || !AngleValid(next.relative_angle_rad)) return false;
+    if (!isfinite(next.chassis_rate_rad_s) || !AngleValid(next.relative_angle_rad)) return false;
     *value = next;
     return true;
 }
@@ -211,10 +212,10 @@ bool BoardLinkUnpackNavigation(const uint8_t data[8], BoardNavigation_t *value)
 bool BoardLinkPackYawCommand(const BigYawCommand_t *value, uint8_t data[8])
 {
     if (value == NULL || data == NULL || value->request > BIG_YAW_REQUEST_SCAN ||
-        !AngleValid(value->heading_target_rad)) return false;
+        !AngleValid(value->relative_target_rad)) return false;
 
     memset(data, 0, 8);
-    (void)PutScaled(data, value->heading_target_rad, DUAL_YAW_ANGLE_SCALE);
+    (void)PutScaled(data, value->relative_target_rad, DUAL_YAW_ANGLE_SCALE);
     data[6] = DUAL_YAW_WIRE_V2 | (value->valid ? 1U : 0U) |
               (uint8_t)(value->request << 1);
     data[7] = value->seq;
@@ -227,12 +228,12 @@ bool BoardLinkUnpackYawCommand(const uint8_t data[8], BigYawCommand_t *value)
         !(data[6] & DUAL_YAW_WIRE_V2) || (data[6] & ~0x87U)) return false;
 
     BigYawCommand_t next = {
-        .heading_target_rad = GetScaled(data, DUAL_YAW_ANGLE_SCALE),
+        .relative_target_rad = GetScaled(data, DUAL_YAW_ANGLE_SCALE),
         .request = (data[6] >> 1) & 3U,
         .valid = (data[6] & 1U) != 0U,
         .seq = data[7]
     };
-    if (!AngleValid(next.heading_target_rad) || next.request > BIG_YAW_REQUEST_SCAN) return false;
+    if (!AngleValid(next.relative_target_rad) || next.request > BIG_YAW_REQUEST_SCAN) return false;
     *value = next;
     return true;
 }

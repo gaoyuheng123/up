@@ -6,17 +6,27 @@
 
 static uint32_t tick = 1000U;
 static bool peer = true, command_valid = true;
+static float command_target = 0.5f;
+static float imu_yaw, imu_rate;
+static BigYawFeedback_t last_feedback;
 uint32_t HAL_GetTick(void) { return tick; }
 uint32_t __get_PRIMASK(void) { return 0U; }
 void __disable_irq(void) {}
 void __set_PRIMASK(uint32_t mask) { (void)mask; }
 void GetMotorMeasure(Motor_s *motor) { (void)motor; }
 bool IMU_ReadHeading(IMUHeading_t *out)
-{ *out = (IMUHeading_t){.ready = 1}; return true; }
+{ *out = (IMUHeading_t){.ready = 1, .yaw_rad = imu_yaw, .yaw_rate_rad_s = imu_rate}; return true; }
 bool BoardLinkPeerOnline(void) { return peer; }
-void BoardLinkPublishBigYawFeedback(const BigYawFeedback_t *feedback) { (void)feedback; }
+bool ChassisReadYawRateEstimate(ChassisYawRateEstimate_t *out)
+{
+    *out = (ChassisYawRateEstimate_t){.yaw_rate_rad_s = imu_rate,
+        .wheel_yaw_rate_rad_s = imu_rate, .sample_ms = tick,
+        .flags = CHASSIS_YAW_RATE_VALID};
+    return true;
+}
+void BoardLinkPublishBigYawFeedback(const BigYawFeedback_t *feedback) { last_feedback = *feedback; }
 bool BoardLinkGetBigYawCommand(BigYawCommand_t *out)
-{ *out = (BigYawCommand_t){.heading_target_rad = 0.5f, .valid = command_valid}; return command_valid; }
+{ *out = (BigYawCommand_t){.relative_target_rad = command_target, .valid = command_valid}; return command_valid; }
 
 int main(void)
 {
@@ -28,6 +38,7 @@ int main(void)
     last_control_ms = tick - 10U;
     GimbalObserver(); GimbalConsole();
     assert(debug.armed && debug.home_state == BIG_YAW_HOME_READY);
+    assert((last_feedback.flags & BIG_YAW_RATE_VALID) != 0U);
     peer = command_valid = false;
     tick += 10U;
     GimbalObserver(); GimbalConsole();
@@ -37,7 +48,24 @@ int main(void)
     tick += 10U;
     GimbalObserver(); GimbalConsole();
     assert(debug.armed && debug.home_state == BIG_YAW_HOME_READY);
-    assert(fabsf(debug.reference_rad - debug.heading_rad) <= BIG_YAW_REFERENCE_RATE_RAD_S * 0.0101f);
-    puts("PASS big yaw: link loss zeroes velocity, preserves home, resumes with reference slew");
+    assert(fabsf(debug.reference_rad - debug.accumulated_angle_rad) <=
+           BIG_YAW_REFERENCE_RATE_RAD_S * 0.0101f);
+    const float encoder_only_output = big_yaw_motor.set.vel;
+    assert(BIG_YAW_MOTOR_SIGN * encoder_only_output > 0.0f);
+
+    imu_yaw = 2.2f;
+    imu_rate = -1.4f;
+    debug.reference_rad = debug.accumulated_angle_rad;
+    tick += 10U;
+    GimbalObserver(); GimbalConsole();
+    assert(fabsf(big_yaw_motor.set.vel - encoder_only_output) < 0.0001f);
+
+    command_target = -0.5f;
+    for (unsigned i = 0; i < 60U; ++i) {
+        tick += 10U;
+        GimbalObserver(); GimbalConsole();
+    }
+    assert(BIG_YAW_MOTOR_SIGN * big_yaw_motor.set.vel < 0.0f);
+    puts("PASS big yaw: encoder-only position loop, safe reconnect and IMU-angle independence");
     return 0;
 }
