@@ -34,6 +34,12 @@ endif()
 # 芯片型号 + HAL 使能 + CMSIS-DSP + FPU + 上下板角色开关
 # 注意：__CC_ARM 是 ARMCC 专用宏，GCC 下绝不能定义
 add_compile_definitions(USE_HAL_DRIVER STM32F407xx ARM_MATH_CM4 __FPU_PRESENT=1U ${ROBOT_BOARD_ROLE_DEF})
+if(DEFINED PC_LINK_ENABLE)
+    if(NOT PC_LINK_ENABLE MATCHES "^[01]$")
+        message(FATAL_ERROR "PC_LINK_ENABLE must be 0 or 1")
+    endif()
+    add_compile_definitions(PC_LINK_ENABLE=${PC_LINK_ENABLE})
+endif()
 
 include_directories(application)
 include_directories(application/app_test)
@@ -134,6 +140,8 @@ add_executable(StandardRobotpp_master
         application/gimbal/gimbal_task.h
         application/gimbal/double_yaw_control.c
         application/gimbal/double_yaw_control.h
+        application/gimbal/world_yaw.c
+        application/gimbal/world_yaw.h
         application/IMU/IMU.h
         application/IMU/IMU_solve.c
         application/IMU/IMU_solve.h

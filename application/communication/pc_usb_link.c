@@ -12,10 +12,10 @@ extern USBD_HandleTypeDef hUsbDeviceFS;
 volatile PcUsbDebug g_pc_usb_debug;
 
 #if PC_LINK_ENABLE
+#include "IMU.h"
+#include "world_yaw.h"
 #define PC_USB_RX_CAPACITY 512U
 #define PC_USB_TX_PERIOD_MS 2U
-
-extern const float *get_INS_quat_point(void);
 
 static uint8_t rx_queue[PC_USB_RX_CAPACITY];
 static uint32_t rx_time[PC_USB_RX_CAPACITY];
@@ -188,12 +188,15 @@ void PcUsbTaskStep(void)
     snapshot = state;
     __set_PRIMASK(mask);
     if (!have_state) return;
-    /* 2 ms发送节拍直接采最新IMU四元数，避免10 ms云台控制周期限制姿态时间分辨率。 */
-    mask = __get_PRIMASK();
-    __disable_irq();
-    const float *quaternion = get_INS_quat_point();
-    if (quaternion != NULL) CopyVisionGimbalQuaternion(snapshot.q, quaternion);
-    __set_PRIMASK(mask);
+    /* Quaternion, Euler attitude and Euler rates all come from ONE fresh sample.
+     * The IMU follows Pitch: raw gyro Z is not the heading derivative. */
+    IMUAttitude_t attitude;
+    WorldYawPose pose;
+    if (!IMU_ReadAttitude(&attitude) ||
+        !WorldYawObserve(attitude.q, attitude.gyro, 0, 0, &pose)) return;
+    CopyVisionGimbalQuaternion(snapshot.q, attitude.q);
+    snapshot.yaw=pose.yaw;snapshot.yaw_vel=pose.yaw_rate;
+    snapshot.pitch=pose.pitch;snapshot.pitch_vel=pose.pitch_rate;
     if (!SpVisionEncodeState(&snapshot, tx)) return;
 
     mask = __get_PRIMASK();

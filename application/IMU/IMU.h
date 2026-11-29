@@ -19,6 +19,17 @@ void IMU_HeadingReset(void);
 void IMU_HeadingPublish(float yaw, float rate, bool solution_valid, uint32_t sample_ms);
 bool IMU_ReadHeading(IMUHeading_t *out);
 
+/* Solver-frame quaternion and bias-corrected body angular velocity from ONE
+ * EKF sample. Installation/heading-rate conversion belongs to the consumer. */
+typedef struct {
+    float q[4], gyro[3];
+    uint32_t sample_ms, epoch;
+    uint8_t ready;
+} IMUAttitude_t;
+void IMU_AttitudePublish(const float q[4], const float gyro[3], bool solution_valid,
+                         uint32_t sample_ms);
+bool IMU_ReadAttitude(IMUAttitude_t *out);
+
 extern float GetImuAngle(uint8_t axis);
 extern float GetImuVelocity(uint8_t axis);
 extern float GetImuAccel(uint8_t axis);

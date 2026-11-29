@@ -291,6 +291,10 @@ void IMU_task(void const * pvParameters)
         UpdateImuData();
         bool solution_valid = timing_valid && INS.ConvergeFlag && isfinite(INS.angle[0]) && isfinite(INS.angle[1]);
         IMU_HeadingPublish(INS.angle[AX_Z], INS_gyro[AX_Z]-INS.GyroBias[AX_Z], solution_valid, sample_ms);
+        const float body_rate[3] = {
+            INS_gyro[0]-INS.GyroBias[0], INS_gyro[1]-INS.GyroBias[1],
+            INS_gyro[2]-INS.GyroBias[2]};
+        IMU_AttitudePublish(INS.q, body_rate, solution_valid, sample_ms);
     }
 }
 

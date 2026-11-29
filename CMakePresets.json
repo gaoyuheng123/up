@@ -38,6 +38,14 @@
             }
         },
         {
+            "name": "Gimbal-Vision-Debug",
+            "displayName": "Gimbal vision/world yaw (requires calibration)",
+            "inherits": "Gimbal-Debug",
+            "cacheVariables": {
+                "PC_LINK_ENABLE": "1"
+            }
+        },
+        {
             "name": "Gimbal-Release",
             "displayName": "Gimbal (Upper Board) - Release",
             "inherits": "default",
@@ -59,6 +67,10 @@
         {
             "name": "Gimbal-Debug",
             "configurePreset": "Gimbal-Debug"
+        },
+        {
+            "name": "Gimbal-Vision-Debug",
+            "configurePreset": "Gimbal-Vision-Debug"
         },
         {
             "name": "Gimbal-Release",

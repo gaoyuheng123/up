@@ -5,6 +5,8 @@ $compilerPath = (Get-Command $Compiler -ErrorAction Stop).Source
 $env:PATH = (Split-Path $compilerPath) + ';' + $env:PATH
 $outputDir = Join-Path $projectRoot 'build/host-control'
 New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
+$env:TMP = $outputDir
+$env:TEMP = $outputDir
 $folders = @('tests/control/stubs','application','application/chassis','application/typedef',
     'application/other','application/IMU','application/gimbal','application/robot_cmd',
     'application/shoot','application/app_test','bsp/boards','components/controller','components/support')
@@ -44,3 +46,28 @@ $shootExe = Join-Path $outputDir 'shoot-link.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Shooter link harness compile failed' }
 & $shootExe
 if ($LASTEXITCODE -ne 0) { throw 'Shooter link tests failed' }
+
+# Real world controller + real PID; only the hardware clock is replaced.
+$worldExe = Join-Path $outputDir 'world-yaw.exe'
+& $Compiler -std=c11 -O2 -Wall -Wextra -Werror @includes `
+    (Join-Path $PSScriptRoot 'test_world_yaw.c') `
+    (Join-Path $projectRoot 'application/gimbal/world_yaw.c') `
+    (Join-Path $projectRoot 'components/controller/pid.c') -lm -o $worldExe
+if ($LASTEXITCODE -ne 0) { throw 'World yaw compile failed' }
+& $worldExe
+if ($LASTEXITCODE -ne 0) { throw 'World yaw tests failed' }
+$attitudeExe = Join-Path $outputDir 'imu-attitude.exe'
+& $Compiler -std=c11 -O2 -Wall -Wextra -Werror @includes `
+    (Join-Path $PSScriptRoot 'test_imu_attitude.c') `
+    (Join-Path $projectRoot 'application/IMU/imu_heading.c') -lm -o $attitudeExe
+if ($LASTEXITCODE -ne 0) { throw 'IMU attitude compile failed' }
+& $attitudeExe
+if ($LASTEXITCODE -ne 0) { throw 'IMU attitude tests failed' }
+$visionExe = Join-Path $outputDir 'vision-world.exe'
+& $Compiler -std=c11 -O2 -fwhole-program -ffunction-sections -fdata-sections '-Wl,--gc-sections' `
+    -Wall -Wextra -Werror -DROBOT_BOARD_ROLE=1 @includes `
+    ('-I' + (Join-Path $projectRoot 'application/communication')) `
+    (Join-Path $PSScriptRoot 'test_vision_world_integration.c') -lm -o $visionExe
+if ($LASTEXITCODE -ne 0) { throw 'Vision world integration compile failed' }
+& $visionExe
+if ($LASTEXITCODE -ne 0) { throw 'Vision world integration tests failed' }

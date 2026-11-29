@@ -25,7 +25,8 @@
 #include "motor.h"
 #if PC_LINK_ENABLE
 #include "pc_usb_link.h"
-extern const fp32 *get_INS_quat_point(void);
+#include "world_yaw_calibration.h"
+#include <stdio.h>
 #endif
 #include "pid.h"
 #include "remote_control.h"
@@ -96,6 +97,16 @@ typedef struct {
     RC_ctrl_t rc;
 #if PC_LINK_ENABLE
     PcUsbSnapshot pc;
+    IMUAttitude_t attitude;
+    WorldYawPose world_pose;
+    WorldYawState world;
+    WorldYawOutput world_output;
+    bool world_pose_valid;
+    bool world_selected;
+    bool world_alignment_valid;
+    bool world_epoch_seen;
+    uint32_t world_epoch;
+    float world_to_lower_offset;
 #endif
 
     float encoder_angle;
@@ -147,6 +158,37 @@ typedef struct {
 } DoubleYawControl_t;
 
 static DoubleYawControl_t double_yaw;
+#if PC_LINK_ENABLE
+static float Clamp(float value, float minimum, float maximum);
+static char world_trace_buffer[4096];
+static bool world_trace_ready;
+static void PublishWorldTrace(bool tx_ok)
+{
+    if(!world_trace_ready)return;
+    char row[512];
+    const WorldYawOutput *o=&double_yaw.world_output;
+    const WorldYawPose *p=&double_yaw.world_pose;
+    /* Integer SI*1000 CSV, no printf-float dependency or blocking writes. */
+#define TRACE_MILLI(x) ((long)(isfinite(x)?Clamp((x)*1000.0f,-2000000000.0f,2000000000.0f):0))
+    const int n=snprintf(row,sizeof(row),
+        "WY,%lu,%lu,%u,%u,%lu,%lu,%u,%u,%u,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld\n",
+        (unsigned long)double_yaw.now,(unsigned long)double_yaw.attitude.sample_ms,
+        (unsigned)double_yaw.last_visual_mode,(unsigned)o->status,
+        (unsigned long)double_yaw.pc.command_count,
+        (unsigned long)(double_yaw.now-double_yaw.pc.command_received_ms),
+        (unsigned)o->limited,(unsigned)double_yaw.world_pose_valid,(unsigned)tx_ok,
+        TRACE_MILLI(p->yaw),TRACE_MILLI(p->yaw_rate),TRACE_MILLI(p->pitch),
+        TRACE_MILLI(double_yaw.encoder_angle),TRACE_MILLI(double_yaw.motor_speed),
+        TRACE_MILLI(double_yaw.pc.command.yaw),TRACE_MILLI(double_yaw.pc.command.yaw_vel),
+        TRACE_MILLI(double_yaw.pc.command.yaw_acc),TRACE_MILLI(o->angle_reference),
+        TRACE_MILLI(o->world_rate_target),TRACE_MILLI(o->relative_rate_reference),
+        TRACE_MILLI(o->velocity_ff),TRACE_MILLI(o->acceleration_ff),
+        (long)double_yaw.output,TRACE_MILLI(double_yaw.big_target),
+        TRACE_MILLI(double_yaw.feedback.heading));
+#undef TRACE_MILLI
+    if(n>0 && (size_t)n<sizeof(row))SEGGER_RTT_Write(2,row,(unsigned)n);
+}
+#endif
 
 static void AllocateTargets(float target_heading);
 
@@ -200,28 +242,10 @@ static float Clamp(float value, float minimum, float maximum)
  */
 static bool ReadVisionMechanicalAttitude(float *yaw, float *pitch)
 {
-    if (yaw == NULL || pitch == NULL) return false;
-    const fp32 *solver_q = get_INS_quat_point();
-    if (solver_q == NULL) return false;
-
-    const float c = 0.70710678118654752440f;
-    const float w = c * (solver_q[0] - solver_q[3]);
-    const float x = c * (solver_q[1] + solver_q[2]);
-    const float y = c * (solver_q[2] - solver_q[1]);
-    const float z = c * (solver_q[0] + solver_q[3]);
-    const float norm2 = w * w + x * x + y * y + z * z;
-    if (!isfinite(norm2) || norm2 < 0.25f || norm2 > 2.25f) return false;
-
-    const float inv_norm = 1.0f / sqrtf(norm2);
-    const float nw = w * inv_norm;
-    const float nx = x * inv_norm;
-    const float ny = y * inv_norm;
-    const float nz = z * inv_norm;
-    const float sin_pitch = Clamp(2.0f * (nw * ny - nz * nx), -1.0f, 1.0f);
-    *yaw = atan2f(2.0f * (nw * nz + nx * ny),
-                  1.0f - 2.0f * (ny * ny + nz * nz));
-    *pitch = asinf(sin_pitch);
-    return isfinite(*yaw) && isfinite(*pitch);
+    if (!yaw || !pitch || !double_yaw.world_pose_valid) return false;
+    *yaw = double_yaw.world_pose.yaw;
+    *pitch = double_yaw.world_pose.pitch;
+    return true;
 }
 #endif
 
@@ -312,6 +336,13 @@ static void UpdateManualPitchTarget(void)
 
 static void ResetControl(void)
 {
+#if PC_LINK_ENABLE
+    WorldYawReset(&double_yaw.world);
+    memset(&double_yaw.world_output, 0, sizeof(double_yaw.world_output));
+    double_yaw.world_selected = false;
+    double_yaw.world_alignment_valid = false;
+    double_yaw.search_latched = false;
+#endif
     double_yaw.active = false;
     double_yaw.was_active = false;
     double_yaw.command_valid = false;
@@ -346,6 +377,12 @@ void GimbalInit(void)
 
     double_yaw.home_state = DOUBLE_YAW_HOME_WAIT;
     double_yaw.last_update_ms = HAL_GetTick();
+#if PC_LINK_ENABLE
+    world_trace_ready=SEGGER_RTT_ConfigUpBuffer(2,"world_yaw_csv",world_trace_buffer,
+        sizeof(world_trace_buffer),SEGGER_RTT_MODE_NO_BLOCK_SKIP)==0;
+    if (!WorldYawConfigValid(&double_yaw_world_config))
+        LOGERROR("[worldyaw] calibration invalid: MPC yaw and visual fire are inhibited");
+#endif
 }
 
 void GimbalSetMode(void)
@@ -395,6 +432,18 @@ void GimbalObserver(void)
         (feedback_ok ? double_yaw.feedback.platform_rate : 0.0f);
     /* 陀螺仪+编码器卡尔曼融合，估计小 Yaw 绝对角与角速度。 */
     EstimateSmallYaw(relative_gyro_rate, feedback_ok && !double_yaw.motor.offline);
+#if PC_LINK_ENABLE
+    const bool attitude_ok = IMU_ReadAttitude(&double_yaw.attitude);
+    if (double_yaw.world_epoch_seen && double_yaw.world_epoch != double_yaw.attitude.epoch) {
+        WorldYawReset(&double_yaw.world);
+        double_yaw.world_alignment_valid = false;
+    }
+    double_yaw.world_epoch = double_yaw.attitude.epoch;
+    double_yaw.world_epoch_seen = attitude_ok;
+    double_yaw.world_pose_valid = attitude_ok && WorldYawObserve(
+        double_yaw.attitude.q, double_yaw.attitude.gyro, LingzuPitchJointPosition(),
+        double_yaw.encoder_angle, &double_yaw.world_pose);
+#endif
 
 }
 
@@ -476,18 +525,17 @@ static void UpdateRemoteNavigation(void)
 #if PC_LINK_ENABLE
 static void PublishPcPose(void)
 {
-    const fp32 *quaternion = get_INS_quat_point();
-    if (quaternion == NULL) return;
+    const fp32 *quaternion = double_yaw.attitude.q;
     float vision_yaw, vision_pitch;
     if (!ReadVisionMechanicalAttitude(&vision_yaw, &vision_pitch)) return;
     SpGimbalState state = {
         .mode = VisionAuthorized() ? SP_VISION_AIM : SP_VISION_IDLE,
         /* 与上行机械FLU四元数直接解算出的ZYX欧拉角一致。 */
         .yaw = vision_yaw,
-        .yaw_vel = GetImuVelocity(AX_YAW),
+        .yaw_vel = double_yaw.world_pose.yaw_rate,
         .pitch = vision_pitch,
-        /* v_M = Rz(-90 deg) * v_I，因此机械Pitch角速度为-solver_x。 */
-        .pitch_vel = -GetImuVelocity(AX_X),
+        /* Euler derivative, including roll/pitch, from the same IMU sample. */
+        .pitch_vel = double_yaw.world_pose.pitch_rate,
         .bullet_speed = 24.0f,
     };
     memcpy(state.q, quaternion, sizeof(state.q));
@@ -500,33 +548,64 @@ static void PublishPcPose(void)
 
 static bool ApplyVisionCommand(void)
 {
-    if (!VisionAuthorized() || !double_yaw.pc.command_valid ||
-        !double_yaw.feedback.seen) return false;
+    if (!VisionAuthorized() || !double_yaw.feedback.seen) return false;
     const SpVisionCommand *command = &double_yaw.pc.command;
-    if (command->mode == SP_VISION_AIM || command->mode == SP_VISION_AIM_FIRE) {
-        float current_vision_yaw, current_vision_pitch;
-        if (!ReadVisionMechanicalAttitude(&current_vision_yaw,
-                                          &current_vision_pitch)) return false;
-        const float current_mechanical_yaw = WrapAngle(
-            double_yaw.feedback.heading + double_yaw.estimated_angle);
-        /*
-         * MiniPC的绝对Yaw基于上板INS世界零点，而大小Yaw机械闭环使用下板
-         * 世界零点。只传递同帧相对误差，再叠加当前机械航向，避免两套世界
-         * 零点不同导致一看到目标就按固定偏角甩开。
-         */
-        const float vision_yaw_error = WrapAngle(
-            command->yaw - current_vision_yaw);
-        AllocateTargets(WrapAngle(current_mechanical_yaw +
-            DOUBLE_YAW_VISION_YAW_SIGN * vision_yaw_error));
-        double_yaw.speed_feedforward =
-            DOUBLE_YAW_VISION_YAW_SIGN * command->yaw_vel -
-            double_yaw.feedback.platform_rate;
-        const float current_joint = LingzuPitchJointPosition();
-        double_yaw.pitch_target_joint = Clamp(
-            current_joint - (command->pitch - current_vision_pitch),
-            GIMBAL_LOWER_LIMIT_PITCH, GIMBAL_UPPER_LIMIT_PITCH);
+    const bool aiming = double_yaw.pc.command_valid &&
+        (command->mode == SP_VISION_AIM || command->mode == SP_VISION_AIM_FIRE);
+    /* Loss of vision after acquisition stays in controlled hold; a real mode=0
+     * or loss of operator authorization explicitly returns to manual. */
+    if (aiming || (double_yaw.world_selected && !double_yaw.pc.online)) {
+        if (!double_yaw.world_selected) {
+            WorldYawReset(&double_yaw.world);
+            double_yaw.world_alignment_valid = false;
+            PID_clear(&double_yaw.angle_pid);
+            PID_clear(&double_yaw.speed_pid);
+        }
+        double_yaw.world_selected = true;
+        const bool lower_fresh = (uint32_t)(double_yaw.now-double_yaw.feedback.received_ms) <
+            WORLD_YAW_REFERENCE_MAX_AGE_MS;
+        if (!double_yaw.world_alignment_valid && double_yaw.world_pose_valid && lower_fresh) {
+            double_yaw.world_to_lower_offset = WrapAngle(
+                double_yaw.feedback.heading-double_yaw.world_pose.platform_yaw);
+            double_yaw.world_alignment_valid = true;
+        }
+        const WorldYawInput input = {
+            .now_ms=double_yaw.now, .received_ms=double_yaw.pc.command_received_ms,
+            .frame=double_yaw.pc.command_count, .dt=double_yaw.dt,
+            .angle=command->yaw, .rate=command->yaw_vel, .accel=command->yaw_acc,
+            .joint_angle=double_yaw.encoder_angle, .joint_rate=double_yaw.motor_speed,
+            .command_valid=aiming,
+            .feedback_valid=double_yaw.world_pose_valid && double_yaw.world_alignment_valid &&
+                !double_yaw.motor.offline && lower_fresh,
+            .pose=double_yaw.world_pose};
+        WorldYawStep(&double_yaw.world, &double_yaw_world_config, &input, &double_yaw.world_output);
+        double_yaw.command_valid = double_yaw.world_output.valid;
+        if (double_yaw.world_output.valid) {
+            /* q_small -> 0: slow lower board takes the trajectory's heading.
+             * No fast-loop subtraction of lower-board rate occurs here. */
+            double_yaw.big_target = WrapAngle(double_yaw.world_output.angle_reference -
+                double_yaw.world_pose.pitch_yaw_offset + double_yaw.world_to_lower_offset);
+        }
+        if (aiming && double_yaw.world_pose_valid &&
+            (uint32_t)(double_yaw.now-double_yaw.pc.command_received_ms)<WORLD_YAW_REFERENCE_MAX_AGE_MS) {
+            const float current_joint = LingzuPitchJointPosition();
+            double_yaw.pitch_target_joint = Clamp(
+                current_joint-(command->pitch-double_yaw.world_pose.pitch),
+                GIMBAL_LOWER_LIMIT_PITCH,GIMBAL_UPPER_LIMIT_PITCH);
+        }
+        double_yaw.speed_feedforward = 0;
+        double_yaw.waiting_for_range = false;
         double_yaw.search_latched = false;
-    } else if (command->mode == SP_VISION_SEARCH) {
+    } else if (double_yaw.pc.command_valid && command->mode == SP_VISION_SEARCH) {
+        if (double_yaw.world_selected || double_yaw.last_visual_mode != SP_VISION_SEARCH) {
+            WorldYawReset(&double_yaw.world);
+            memset(&double_yaw.world_output,0,sizeof(double_yaw.world_output));
+            double_yaw.world_selected = false;
+            double_yaw.world_alignment_valid = false;
+            double_yaw.axis_target = double_yaw.estimated_angle;
+            PID_clear(&double_yaw.angle_pid);
+            PID_clear(&double_yaw.speed_pid);
+        }
         const bool changed = !double_yaw.search_latched ||
             double_yaw.last_visual_mode != SP_VISION_SEARCH ||
             fabsf(WrapAngle(command->big_yaw_yaw -
@@ -537,12 +616,18 @@ static bool ApplyVisionCommand(void)
             double_yaw.last_search_relative = command->big_yaw_yaw;
             double_yaw.search_latched = true;
         }
-        /* 搜寻帧的相对角只锁存一次；小Yaw保持当前方向，禁止重复累加。 */
-        double_yaw.small_target = double_yaw.estimated_angle;
+        /* Mode3 deliberately bypasses WORLD hold. Center small yaw so the main
+         * camera ends up looking along the big-platform search heading. */
+        double_yaw.small_target = 0.0f;
         double_yaw.speed_feedforward = 0.0f;
         double_yaw.waiting_for_range = false;
         double_yaw.pitch_target_joint = Clamp(-command->big_yaw_pitch,
             GIMBAL_LOWER_LIMIT_PITCH, GIMBAL_UPPER_LIMIT_PITCH);
+    #if PC_LINK_ENABLE
+    if (!double_yaw.world_selected) double_yaw.command_valid = true;
+#else
+    double_yaw.command_valid = true;
+#endif
     } else {
         return false;
     }
@@ -710,6 +795,13 @@ void GimbalReference(void)
             double_yaw.manual_heading = WrapAngle(
                 double_yaw.feedback.heading + double_yaw.estimated_angle);
             double_yaw.was_auto_target = false;
+            WorldYawReset(&double_yaw.world);
+            memset(&double_yaw.world_output,0,sizeof(double_yaw.world_output));
+            double_yaw.world_selected = false;
+            double_yaw.world_alignment_valid = false;
+            double_yaw.axis_target = double_yaw.estimated_angle;
+            PID_clear(&double_yaw.angle_pid);
+            PID_clear(&double_yaw.speed_pid);
         }
         double_yaw.search_latched = false;
         double_yaw.last_visual_mode = SP_VISION_IDLE;
@@ -747,7 +839,13 @@ void GimbalConsole(void)
             -DOUBLE_YAW_HOME_MAX_RATE, DOUBLE_YAW_HOME_MAX_RATE);
         double_yaw.output = PID_calc(
             &double_yaw.speed_pid, double_yaw.motor_speed, speed_target);
-    } else if (double_yaw.active) {
+    }
+#if PC_LINK_ENABLE
+    else if (double_yaw.active && double_yaw.world_selected) {
+        double_yaw.output = double_yaw.world_output.valid ? double_yaw.world_output.voltage : 0;
+    }
+#endif
+    else if (double_yaw.active) {
         /* 激活态：axis_target 以限速斜坡逼近 small_target，再做位置环+速度环级联。 */
         const float max_step = DOUBLE_YAW_REFERENCE_SLEW * double_yaw.dt;
         const float target_error = double_yaw.small_target - double_yaw.axis_target;
@@ -816,7 +914,11 @@ void GimbalSendCmd(void)
     BoardLinkPublishNavigation(&double_yaw.navigation);   // 底盘系导航速度 → 下板
     const BigYawCommand_t command = {
         .heading_target_rad = double_yaw.command_valid ? double_yaw.big_target : 0.0f, // 指令无效时清零目标
+#if PC_LINK_ENABLE
+        .request = double_yaw.last_visual_mode == SP_VISION_SEARCH ? BIG_YAW_REQUEST_SCAN : BIG_YAW_REQUEST_AIM,
+#else
         .request = BIG_YAW_REQUEST_AIM,
+#endif
         .valid = double_yaw.command_valid,
     };
     BoardLinkPublishBigYawCommand(&command);   // 大 Yaw 目标航向快照 → 下板
@@ -826,11 +928,27 @@ void GimbalSendCmd(void)
         .valid = !double_yaw.motor.offline,
     };
     if (LingzuPitchOnline()) state.flags |= UPPER_PITCH_ONLINE;
-    if (double_yaw.active && double_yaw.was_auto_target) state.flags |= UPPER_AUTO_AIM_ACTIVE;
+    if (GimbalVisionFireAllowed()) state.flags |= UPPER_AUTO_AIM_ACTIVE;
     uint32_t mask = __get_PRIMASK();
     __disable_irq();
     upper_state_snapshot = state;
     __set_PRIMASK(mask);
+#if PC_LINK_ENABLE
+    PublishWorldTrace(motor_tx==HAL_OK);
+#endif
+}
+
+bool GimbalVisionFireAllowed(void)
+{
+#if PC_LINK_ENABLE
+    return double_yaw.active && double_yaw.world_selected &&
+        double_yaw.world_output.fire_allowed &&
+        double_yaw.pc.command_valid && double_yaw.pc.command.mode == SP_VISION_AIM_FIRE &&
+        (uint32_t)(HAL_GetTick()-double_yaw.pc.command_received_ms)<WORLD_YAW_REFERENCE_MAX_AGE_MS &&
+        (uint32_t)(HAL_GetTick()-double_yaw.now)<=DOUBLE_YAW_CONTROL_MAX_GAP_MS;
+#else
+    return false;
+#endif
 }
 
 float GetGimbalDeltaYawMid(void)

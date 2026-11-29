@@ -5,5 +5,6 @@
 
 #include "dual_yaw_can.h"
 bool GimbalReadUpperState(BoardUpperState_t *out);
+bool GimbalVisionFireAllowed(void);
 
 #endif  // STANDARDROBOTPP_MASTER_DOUBLE_YAW_CONTROL_H

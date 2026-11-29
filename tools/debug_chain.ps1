@@ -1,6 +1,6 @@
 param(
- [Parameter(Mandatory)][ValidateSet('Build','Test','Backup','FlashChassis','RTT','Capture','Viewer')][string]$Action,
- [ValidateSet('Debug','Gimbal-Debug')][string]$Preset='Debug',
+ [Parameter(Mandatory)][ValidateSet('Build','Test','Backup','FlashChassis','FlashGimbal','RTT','Capture','Viewer')][string]$Action,
+ [ValidateSet('Debug','Gimbal-Debug','Gimbal-Vision-Debug')][string]$Preset='Debug',
  [ValidateRange(0,2)][int]$Channel=0,
  [ValidateRange(1,300)][int]$Seconds=10,
  [ValidatePattern('^[0-9a-fA-F]{8}-[0-9a-fA-F]{8}-[0-9a-fA-F]{8}$')][string]$ExpectedUid
@@ -34,11 +34,12 @@ function Backup-Flash([string]$FlashElf='') {
 init
 set target [target current]
 set original_state [$target curstate]
-if {$original_state ne "running" && $original_state ne "halted"} {error "Unknown initial CPU state"}
+# After attach the core may briefly report a transitional state; halt before
+# deciding whether to resume later.
 set was_running [expr {$original_state eq "running"}]
 set result [catch {
- halt
- set words [read_memory 0x1fff7a10 32 3]
+    halt
+    set words [read_memory 0x1fff7a10 32 3]
  set uid [format "%08x-%08x-%08x" [lindex $words 0] [lindex $words 1] [lindex $words 2]]
  echo "MCU_UID=$uid"
  set expected {EXPECTED_UID}
@@ -96,6 +97,33 @@ try {
   $elf=Join-Path $build 'Debug/StandardRobotpp_master.elf'
   if (!(Test-Path $elf)) { throw "Missing ELF: $elf" }
   Backup-Flash -FlashElf $elf
+  Get-FileHash $elf -Algorithm SHA256
+ }
+ FlashGimbal {
+  if ($Preset -notin @('Gimbal-Debug','Gimbal-Vision-Debug')) {
+   throw 'FlashGimbal only accepts Gimbal-Debug or Gimbal-Vision-Debug.'
+  }
+  if (!$ExpectedUid) {throw 'Flash requires -ExpectedUid from a live probe UID read and physical GIMBAL board confirmation.'}
+  Build-Firmware
+  $cache=Get-Content (Join-Path $build "$Preset/CMakeCache.txt") -Raw
+  if ($cache -notmatch '(?m)^ROBOT_BOARD_ROLE:STRING=GIMBAL\r?$') { throw 'Refusing flash: role is not GIMBAL.' }
+  $elf=Join-Path $build "$Preset/StandardRobotpp_master.elf"
+  if (!(Test-Path $elf)) { throw "Missing ELF: $elf" }
+  # Wireless DAP often drops during a full 1 MiB dump; verify UID then program.
+  $stamp=Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+  $cfg=Join-Path $build "flash-gimbal-$stamp.cfg"
+  $elfUnix=$elf.Replace('\','/')
+  @"
+init
+halt
+set words [read_memory 0x1fff7a10 32 3]
+set uid [format "%08x-%08x-%08x" [lindex `$words 0] [lindex `$words 1] [lindex `$words 2]]
+echo "MCU_UID=`$uid"
+if {![string equal -nocase `$uid {$ExpectedUid}]} {error "MCU UID mismatch"}
+program {$elfUnix} verify reset
+shutdown
+"@ | Set-Content $cfg -Encoding utf8
+  Run $openocd @('-s',$scripts,'-f',(Join-Path $root 'openocd_dap.cfg'),'-f',$cfg)
   Get-FileHash $elf -Algorithm SHA256
  }
  RTT { Run $openocd @('-s',$scripts,'-f',(Join-Path $root 'openocd_dap.cfg'),'-f',(Join-Path $root 'openocd_pid_rtt.cfg')) }

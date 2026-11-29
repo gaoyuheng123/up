@@ -14,6 +14,7 @@
 #include "supervisory_computer_cmd.h"
 #if PC_LINK_ENABLE
 #include "pc_usb_link.h"
+#include "double_yaw_control.h"
 #endif
 #include "user_lib.h"
 
@@ -336,6 +337,9 @@ void ShootSetMode(void)
         PcUsbRead(&vision);
         visual_fire = vision.command_valid &&
             vision.command.mode == SP_VISION_AIM_FIRE;
+#if GIMBAL_TYPE == GIMBAL_DOUBLE_YAW
+        visual_fire = visual_fire && GimbalVisionFireAllowed();
+#endif
 #else
         visual_fire = GetScCmdFire();
 #endif

@@ -1,0 +1,65 @@
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#define PC_LINK_ENABLE 1
+#define DOUBLE_YAW_DIAG_LOG 0
+#include "hardware.h"
+#include "world_yaw.h"
+#define DOUBLE_YAW_WORLD_CONFIG {.calibrated=true,.angle_kp=5,.speed_kp=100,.speed_ki=10, \
+    .integral_max=100,.voltage_max=1000,.world_rate_max=4,.world_accel_max=10, \
+    .brake_accel=10,.joint_limit=1.22173048f,.joint_margin=0.08726646f,.kv=10,.ka=20}
+#include "../../application/gimbal/double_yaw_control.c"
+#include "../../application/gimbal/world_yaw.c"
+#include "../../components/controller/pid.c"
+
+uint32_t DWT_GetCycleCount(void){return 0;}
+float DWT_GetDeltaT(uint32_t *value){(void)value;return 0.01f;}
+float LingzuPitchJointPosition(void){return 0.1f;}
+int main(void)
+{
+    double_yaw.rc_online=true;
+    double_yaw.rc.rc.s[RC_SW_LEFT]=RC_SW_MID;
+    double_yaw.rc.mouse.press_r=1;
+    double_yaw.feedback.seen=true;
+    double_yaw.feedback.heading=0.5f;
+    double_yaw.pc.online=double_yaw.pc.command_valid=true;
+    double_yaw.pc.command.mode=SP_VISION_SEARCH;
+    double_yaw.pc.command.big_yaw_yaw=0.4f;
+    double_yaw.pc.command.big_yaw_pitch=0.2f;
+    double_yaw.estimated_angle=0.3f;
+    assert(ApplyVisionCommand());
+    assert(fabsf(double_yaw.big_target-0.9f)<1e-6f);
+    assert(double_yaw.small_target==0); /* old implementation holds 0.3 instead */
+    assert(double_yaw.speed_feedforward==0 && !double_yaw.world_selected);
+    double_yaw.feedback.heading=0.7f;
+    assert(ApplyVisionCommand());
+    assert(fabsf(double_yaw.big_target-0.9f)<1e-6f); /* duplicate is not accumulated */
+    double_yaw.pc.command.big_yaw_yaw=0.2f;
+    assert(ApplyVisionCommand());assert(fabsf(double_yaw.big_target-0.9f)<1e-6f);
+    double_yaw.pc.command.mode=SP_VISION_AIM_FIRE;
+    double_yaw.pc.command.yaw=0.2f;
+    double_yaw.pc.command.yaw_vel=1;
+    double_yaw.pc.command.yaw_acc=2;
+    double_yaw.world_pose_valid=true;
+    double_yaw.world_pose=(WorldYawPose){.joint_jacobian=1,.yaw=0.2f,.yaw_rate=1,.platform_yaw=0.1f};
+    double_yaw.motor_speed=1;double_yaw.dt=0.01f;double_yaw.active=true;
+    for(unsigned i=0;i<3;i++) {
+        double_yaw.pc.command_count=i+1;
+        double_yaw.now=double_yaw.pc.command_received_ms=100+i*10;
+        double_yaw.feedback.received_ms=double_yaw.now;
+        assert(ApplyVisionCommand());
+    }
+    assert(double_yaw.world_selected && double_yaw.world_output.tracking);
+    assert(fabsf(double_yaw.world_output.acceleration_ff-40)<1e-5f);
+    GimbalConsole();assert(double_yaw.output==double_yaw.world_output.voltage);
+    double_yaw.now+=30;
+    double_yaw.feedback.received_ms=double_yaw.now;
+    assert(ApplyVisionCommand());assert(double_yaw.world_output.holding);
+    assert(!double_yaw.world_output.fire_allowed);
+    double_yaw.world_pose_valid=false;
+    assert(ApplyVisionCommand());GimbalConsole();assert(double_yaw.output==0);
+    double_yaw.pc.command.mode=SP_VISION_SEARCH;
+    assert(ApplyVisionCommand());assert(!double_yaw.world_selected);
+    assert(double_yaw.small_target==0);
+    puts("PASS vision integration: search recenter/latch, world v/a, stale hold and IMU fault");
+}
