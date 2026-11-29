@@ -9,7 +9,8 @@ $env:TMP = $outputDir
 $env:TEMP = $outputDir
 $folders = @('tests/control/stubs','application','application/chassis','application/typedef',
     'application/other','application/IMU','application/gimbal','application/robot_cmd',
-    'application/shoot','application/app_test','bsp/boards','components/controller','components/support')
+    'application/shoot','application/app_test','application/communication',
+    'bsp/boards','components/controller','components/support')
 $includes = $folders | ForEach-Object { '-I' + (Join-Path $projectRoot $_) }
 $exe = Join-Path $outputDir 'chassis-reconnect.exe'
 & $Compiler -std=c11 -O2 -fwhole-program -ffunction-sections -fdata-sections '-Wl,--gc-sections' `
@@ -27,7 +28,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Big yaw reconnect harness compile failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Big yaw reconnect tests failed' }
 $upperExe = Join-Path $outputDir 'upper-reconnect.exe'
 & $Compiler -std=c11 -O2 -fwhole-program -ffunction-sections -fdata-sections '-Wl,--gc-sections' `
-    -Wall -Wextra -Werror -DROBOT_BOARD_ROLE=1 -DPC_LINK_ENABLE=0 @includes `
+    -Wall -Wextra -Werror -DROBOT_BOARD_ROLE=1 -DPC_LINK_ENABLE=1 @includes `
     (Join-Path $PSScriptRoot 'test_upper_reconnect.c') -lm -o $upperExe
 if ($LASTEXITCODE -ne 0) { throw 'Upper reconnect harness compile failed' }
 & $upperExe

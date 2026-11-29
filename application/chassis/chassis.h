@@ -64,12 +64,21 @@ float ChassisGetSpeedVy(void);
  */
 float ChassisGetSpeedWz(void);
 
-/**
- * @brief 跟随模式下读取四轮编码器反解得到的底盘实际角速度。
- * @param[out] yaw_rate_rad_s 底盘坐标系Yaw角速度，逆时针为正。
- * @return 数据在线、时效有效且当前处于跟随模式时返回true。
- */
-bool ChassisReadFollowYawRate(float *yaw_rate_rad_s);
+enum {
+    CHASSIS_YAW_RATE_VALID = 1U << 0,
+    CHASSIS_YAW_RATE_DEGRADED = 1U << 1,
+    CHASSIS_YAW_RATE_DISAGREE = 1U << 2,
+};
+
+typedef struct {
+    float yaw_rate_rad_s;
+    float wheel_yaw_rate_rad_s;
+    uint32_t sample_ms;
+    uint8_t flags;
+} ChassisYawRateEstimate_t;
+
+/* IMU为正常角速度反馈，四轮编码器反解只用于一致性检查和IMU失效降级。 */
+bool ChassisReadYawRateEstimate(ChassisYawRateEstimate_t *out);
 
 #endif  // CHASSIS_TYPE
 #endif  // CHASSIS_H

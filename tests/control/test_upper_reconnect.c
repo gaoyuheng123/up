@@ -7,6 +7,12 @@
 static int16_t yaw_stick, pitch_stick;
 static uint8_t left_switch = RC_SW_MID, right_switch = RC_SW_MID;
 static uint16_t keys;
+static uint8_t mouse_press_r;
+#if PC_LINK_ENABLE
+static PcUsbSnapshot mock_pc;
+static fp32 mock_ins_quat[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+#endif
+
 bool RC_ReadSnapshot(RC_ctrl_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -15,30 +21,172 @@ bool RC_ReadSnapshot(RC_ctrl_t *out)
     out->key.v = keys;
     out->rc.ch[RC_CH_RIGHT_HORIZONTAL] = yaw_stick;
     out->rc.ch[RC_CH_RIGHT_VERTICAL] = pitch_stick;
+    out->mouse.press_r = mouse_press_r;
     return true;
 }
 void PID_clear(pid_type_def *pid) { memset(pid, 0, sizeof(*pid)); }
+float PID_calc(pid_type_def *pid, float measure, float target)
+{
+    (void)pid;
+    return target - measure;
+}
+void GetMotorMeasure(Motor_s *motor) { (void)motor; }
+bool BoardLinkGetStatus(BoardControlStatus_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    return false;
+}
+bool BoardLinkGetBigYawFeedback(BigYawFeedback_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    return false;
+}
+void BoardLinkPublishNavigation(const BoardNavigation_t *value) { (void)value; }
+void BoardLinkPublishBigYawCommand(const BigYawCommand_t *value) { (void)value; }
+void BoardLinkPublishUpperState(const BoardUpperState_t *value) { (void)value; }
+bool BoardLinkGetRefereeState(BoardRefereeState_t *out)
+{
+    if (out == NULL) return false;
+    memset(out, 0, sizeof(*out));
+    return false;
+}
+float GetImuVelocity(uint8_t axis)
+{
+    (void)axis;
+    return 0.0f;
+}
+float GetImuAngle(uint8_t axis)
+{
+    (void)axis;
+    return 0.0f;
+}
+float LingzuPitchJointPosition(void) { return 0.0f; }
+void LingzuPitchSetJointTarget(float target_rad) { (void)target_rad; }
+void LingzuPitchSetJointVelocity(float velocity_rad_s) { (void)velocity_rad_s; }
+void LingzuPitchSetTorqueFeedforward(float torque_nm) { (void)torque_nm; }
+void LingzuPitchSetLinkOnline(bool online) { (void)online; }
+void LingzuPitchStep(bool online, bool control_allowed, int16_t stick)
+{
+    (void)online;
+    (void)control_allowed;
+    (void)stick;
+}
+bool LingzuPitchOnline(void) { return true; }
+HAL_StatusTypeDef CanCmdDjiMotorChecked(uint8_t can, uint16_t std_id,
+    int16_t i1, int16_t i2, int16_t i3, int16_t i4)
+{
+    (void)can; (void)std_id; (void)i1; (void)i2; (void)i3; (void)i4;
+    return HAL_OK;
+}
 
-int main(void)
+#if PC_LINK_ENABLE
+void WorldYawReset(WorldYawState *state)
+{
+    if (state) memset(state, 0, sizeof(*state));
+}
+void WorldPitchReset(WorldPitchState *state)
+{
+    if (state) memset(state, 0, sizeof(*state));
+}
+void WorldYawStep(WorldYawState *state, const WorldYawConfig *config,
+                  const WorldYawInput *input, WorldYawOutput *out)
+{
+    (void)state;
+    (void)config;
+    (void)input;
+    if (out) memset(out, 0, sizeof(*out));
+}
+void WorldPitchStep(WorldPitchState *state, const WorldPitchConfig *config,
+                    const WorldPitchInput *input, WorldPitchOutput *out)
+{
+    (void)state;
+    (void)config;
+    (void)input;
+    if (out) memset(out, 0, sizeof(*out));
+}
+void PcUsbRead(PcUsbSnapshot *out)
+{
+    if (out == NULL) return;
+    *out = mock_pc;
+}
+void PcUsbSetState(const SpGimbalState *state) { (void)state; }
+const fp32 *get_INS_quat_point(void) { return mock_ins_quat; }
+#endif
+
+static void PrimeUpperReady(void)
 {
     double_yaw.home_state = DOUBLE_YAW_HOME_READY;
     double_yaw.timing_ok = true;
     double_yaw.dt = 0.01f;
-    double_yaw.estimated_angle = double_yaw.encoder_angle = 0.2f;
-    double_yaw.feedback.heading = 0.4f;
+    double_yaw.encoder_angle = 0.2f;
+    double_yaw.imu_yaw_angle = 0.6f;
+    double_yaw.imu_yaw_rate = 0.0f;
+    double_yaw.feedback.relative_angle = 0.4f;
+    double_yaw.feedback.chassis_rate = 1.0f;
     double_yaw.feedback.seen = double_yaw.status.seen = true;
-    double_yaw.feedback.flags = DOUBLE_YAW_BIG_READY;
+    double_yaw.feedback.flags = DOUBLE_YAW_BIG_READY | DOUBLE_YAW_RATE_VALID;
+    double_yaw.speed_feedforward = 0.7f;
+    double_yaw.big_target = 0.4f;
+    left_switch = RC_SW_MID;
+    right_switch = RC_SW_MID;
+    keys = 0U;
+    mouse_press_r = 0U;
+    yaw_stick = pitch_stick = 0;
+#if PC_LINK_ENABLE
+    memset(&mock_pc, 0, sizeof(mock_pc));
+#endif
+}
+
+int main(void)
+{
+    assert(fabsf(SpinWaveTarget(-0.5f * DOUBLE_YAW_PI) - 0.5f) < 0.0001f);
+    assert(fabsf(SpinWaveTarget(0.0f) - 1.15f) < 0.0001f);
+    assert(fabsf(SpinWaveTarget(0.5f * DOUBLE_YAW_PI) - 1.8f) < 0.0001f);
+    assert(fabsf(SpinWaveTarget(DOUBLE_YAW_PI) - 1.15f) < 0.0001f);
+    assert(fabsf(SpinWaveTarget(1.5f * DOUBLE_YAW_PI) - 0.5f) < 0.0001f);
+
+    PrimeUpperReady();
     GimbalReference();
     assert(double_yaw.active && double_yaw.command_valid);
     assert(fabsf(double_yaw.manual_heading - 0.6f) < 0.0001f);
+    assert(double_yaw.speed_feedforward == 0.0f);
     assert(double_yaw.navigation.mode == BOARD_MODE_FOLLOW && double_yaw.navigation.wz_rad_s > 0.0f);
+    assert(double_yaw.big_target > double_yaw.feedback.relative_angle);
+    const float follow_wz_before_spin = double_yaw.navigation.wz_rad_s;
+    const float big_target_before_spin = double_yaw.big_target;
     right_switch = RC_SW_UP;
     GimbalReference();
-    assert(double_yaw.navigation.mode == BOARD_MODE_SPIN && double_yaw.navigation.wz_rad_s == CHASSIS_SPIN_WZ);
+    assert(double_yaw.navigation.mode == BOARD_MODE_SPIN);
+    assert(double_yaw.big_target < big_target_before_spin);
+    assert(double_yaw.navigation.wz_rad_s > 0.0f);
+    assert(fabsf(double_yaw.navigation.wz_rad_s - follow_wz_before_spin) <=
+           CHASSIS_SPIN_SLEW_RATE * double_yaw.dt + 0.0001f);
+    for (unsigned i = 0; i < 400U; ++i) {
+        GimbalReference();
+        assert(double_yaw.navigation.wz_rad_s > 0.0f);
+        if (i > 100U) {
+            assert(double_yaw.navigation.wz_rad_s <= CHASSIS_SPIN_WZ_MAX + 0.0001f);
+            assert(double_yaw.navigation.wz_rad_s >= CHASSIS_SPIN_WZ_MIN - 0.0001f);
+        }
+    }
+    const float spin_wz_before_keyboard_block = double_yaw.navigation.wz_rad_s;
+    left_switch = RC_SW_UP;
+    right_switch = RC_SW_UP;
+    GimbalReference();
+    assert(double_yaw.navigation.mode == BOARD_MODE_NORMAL);
+    assert(double_yaw.navigation.wz_rad_s > 0.0f);
+    assert(spin_wz_before_keyboard_block - double_yaw.navigation.wz_rad_s <=
+           CHASSIS_SPIN_SLEW_RATE * double_yaw.dt + 0.0001f);
     left_switch = RC_SW_DOWN;
     right_switch = RC_SW_DOWN;
+    const float spin_wz_before_exit = double_yaw.navigation.wz_rad_s;
     GimbalReference();
-    assert(double_yaw.navigation.mode == BOARD_MODE_NORMAL && double_yaw.navigation.wz_rad_s == 0.0f);
+    assert(double_yaw.navigation.mode == BOARD_MODE_NORMAL);
+    assert(double_yaw.navigation.wz_rad_s >= 0.0f);
+    assert(spin_wz_before_exit - double_yaw.navigation.wz_rad_s <=
+           CHASSIS_SPIN_SLEW_RATE * double_yaw.dt + 0.0001f);
+    for (unsigned i = 0; i < 60U; ++i) GimbalReference();
+    assert(double_yaw.navigation.wz_rad_s == 0.0f);
     left_switch = RC_SW_UP;
     keys = KEY_PRESSED_OFFSET_W | KEY_PRESSED_OFFSET_Q;
     GimbalReference();
@@ -91,6 +239,57 @@ int main(void)
     double_yaw.status.seen = false;
     GimbalReference();
     assert(double_yaw.home_state == DOUBLE_YAW_HOME_WAIT);
+
+    /* 大偏差：超出小Yaw软限位的误差应立刻分给大Yaw相对目标。 */
+    PrimeUpperReady();
+    double_yaw.imu_yaw_angle = 0.0f;
+    double_yaw.encoder_angle = 0.0f;
+    double_yaw.big_target = 0.0f;
+    double_yaw.manual_heading = 0.0f;
+    yaw_stick = -660; /* 逆时针拉满，manual lead 朝正方向累加 */
+    for (unsigned i = 0; i < 80U; ++i) GimbalReference();
+    const float err = remainderf(double_yaw.manual_heading - double_yaw.imu_yaw_angle,
+                                 2.0f * DOUBLE_YAW_PI);
+    assert(fabsf(err) > DOUBLE_YAW_SMALL_LIMIT_RAD);
+    assert(fabsf(remainderf(double_yaw.small_target - double_yaw.imu_yaw_angle,
+                            2.0f * DOUBLE_YAW_PI)) <=
+           DOUBLE_YAW_SMALL_LIMIT_RAD + 0.0001f);
+    {
+        const float excess = err - copysignf(DOUBLE_YAW_SMALL_LIMIT_RAD, err);
+        assert(fabsf(remainderf(double_yaw.big_target -
+                                (double_yaw.feedback.relative_angle + excess),
+                                2.0f * DOUBLE_YAW_PI)) < 0.02f);
+    }
+
+#if PC_LINK_ENABLE
+    /* SEARCH 锁存后进入小陀螺：禁止回中，但必须继续按底盘实际转速反转。 */
+    PrimeUpperReady();
+    mouse_press_r = 1U;
+    left_switch = RC_SW_MID;
+    right_switch = RC_SW_MID;
+    mock_pc.online = true;
+    mock_pc.command_valid = true;
+    mock_pc.command.mode = SP_VISION_SEARCH;
+    mock_pc.command.big_yaw_yaw = 0.5f;
+    mock_pc.command.big_yaw_pitch = 0.1f;
+    /* Observer 才读 USB；本测试只跑 Reference，直接注入快照。 */
+    double_yaw.pc = mock_pc;
+    GimbalReference();
+    assert(double_yaw.search_latched);
+    assert(fabsf(double_yaw.big_target -
+                 (double_yaw.feedback.relative_angle + 0.5f)) < 0.0001f);
+    const float search_big_target = double_yaw.big_target;
+    double_yaw.encoder_angle = 0.35f; /* 若误走回中，目标会继续增大 */
+    right_switch = RC_SW_UP;
+    double_yaw.feedback.chassis_rate = 1.2f;
+    GimbalReference();
+    assert(double_yaw.navigation.mode == BOARD_MODE_SPIN);
+    assert(double_yaw.search_latched);
+    assert(double_yaw.big_target < search_big_target);
+    assert(fabsf((search_big_target - double_yaw.big_target) -
+                 1.2f * double_yaw.dt) < 0.0001f);
+#endif
+
     puts("PASS upper gimbal: yaw reconnect and bounded manual Pitch target");
     return 0;
 }

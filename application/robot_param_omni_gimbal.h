@@ -148,14 +148,20 @@
 #define MAX_IOUT_CHASSIS_YAW_RATE (0.25f)  // rad/s
 #define MAX_OUT_CHASSIS_YAW_RATE (0.60f)   // rad/s，纠偏量
 #define CHASSIS_YAW_COMMAND_MAX (5.0f)     // rad/s，追加纠偏后的硬上限，不改变遥控±4
-/* 小陀螺：左拨杆上档 +1.5 rad/s（逆时针），下档 -1.5 rad/s，中位不转。
- * 上限由大Yaw反向能力决定（BIG_YAW_MAX_WORLD_RATE_RAD_S=2.0，输出轴约3 rad/s），
- * 超过 2.0 云台就跟不上、瞄准会明显滞后。 */
-#define CHASSIS_SPIN_WZ (1.5f)
+/* 双Yaw小陀螺同向正弦变速：0.5~1.8 rad/s，3 s一周期。
+ * 峰值仍低于大Yaw持续反转能力；3.6 rad/s^2保证最坏0.5 s内完成启停。 */
+#define CHASSIS_SPIN_WZ_MIN (0.5f)
+#define CHASSIS_SPIN_WZ_CENTER (1.15f)
+#define CHASSIS_SPIN_WZ_MAX (1.8f)
+#define CHASSIS_SPIN_WZ_AMPLITUDE (0.65f)
+#define CHASSIS_SPIN_PERIOD_S (3.0f)
+#define CHASSIS_SPIN_SLEW_RATE (3.6f)
+#define CHASSIS_SPIN_WZ CHASSIS_SPIN_WZ_CENTER
 #define CHASSIS_SPIN_MAX_SPEED (1.5f)  // 小陀螺车体系平移目标合速度，m/s
-#define CHASSIS_SPIN_COMMAND_MAX (CHASSIS_SPIN_WZ + MAX_OUT_CHASSIS_YAW_RATE)
+#define CHASSIS_SPIN_COMMAND_MAX (CHASSIS_SPIN_WZ_MAX + MAX_OUT_CHASSIS_YAW_RATE)
 #define CHASSIS_SPIN_EXIT_RATE (0.15f)  // 退出旋转后降至此角速度以内才捕获新航向
 #define CHASSIS_YAW_RATE_PERIOD_MS 10U
+#define CHASSIS_YAW_RATE_DISAGREE_RAD_S (1.0f)
 /* 松杆捕获当前朝向并保持；有旋转输入时立即让位给遥控角速度。
  * 外环20ms，输入角度误差rad、输出目标角速度rad/s；先只用P。 */
 #define CHASSIS_HEADING_ENABLE 1
@@ -296,6 +302,8 @@
 #define DOUBLE_YAW_PITCH_RC_MAX_RATE 4.00f
 /* 距软限位该余量内，出界方向速度按剩余行程线性衰减到 0。 */
 #define GIMBAL_PITCH_LIMIT_MARGIN (0.080f)
+/* MIT 关节速度指令上限（含视觉速度前馈）；遥控仍受上面 RC_MAX_RATE 限制。 */
+#define DOUBLE_YAW_PITCH_JOINT_VEL_MAX 5.0f
 //yaw pid parameters ---------------------
 #define DOUBLE_YAW_REFERENCE_SLEW 9.1f// 角度环 slew 系数
 #define DOUBLE_YAW_SPEED_MAX 7.8f// 速度环输出上限(最大角速度)
@@ -323,6 +331,12 @@
  * 关节与 imu 同号。 */
 #define DOUBLE_YAW_VISION_PITCH_SIGN (1.0f)
 #define DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN (1.0f)
+/* 层级前馈：v_ref += kv*vel_ff，I_cmd/τ += ka*acc_ff。
+ * kv 理论值 1.0；ka 实车从小往大调（Yaw 为 GM6020 原始电流单位/(rad/s^2)，
+ * Pitch 为 N·m/(rad/s^2)）。ka 默认 0，只接线不发力。 */
+#define DOUBLE_YAW_VISION_VEL_FF_KV (1.0f)
+#define DOUBLE_YAW_VISION_YAW_ACC_FF_KA (0.0f)
+#define DOUBLE_YAW_VISION_PITCH_ACC_FF_KA (0.0f)
 #define DOUBLE_YAW_GYRO_VARIANCE 0.00001f
 #define DOUBLE_YAW_BIAS_VARIANCE 0.000001f
 #define DOUBLE_YAW_ENCODER_VARIANCE 0.000004f
@@ -330,6 +344,9 @@
 #define DOUBLE_YAW_CHASSIS_RC_MAX_SPEED CHASSIS_RC_MAX_SPEED
 #define DOUBLE_YAW_CHASSIS_FOLLOW_KP KP_CHASSIS_FOLLOW_GIMBAL
 #define DOUBLE_YAW_CHASSIS_FOLLOW_MAX_RATE CHASSIS_RC_MAX_VELOCITY
+#define DOUBLE_YAW_BIG_RECENTER_KP (2.0f)
+#define DOUBLE_YAW_BIG_RECENTER_MAX_RATE (1.0f)
+#define DOUBLE_YAW_BIG_TARGET_MAX_RATE (3.0f)
 /* 小Yaw轴到MiniPC目标坐标原点的平面偏移，表达在MiniPC目标坐标系。
  * 正X向前、正Y向左；实车测量后替换，0表示两原点重合。 */
 #define DOUBLE_YAW_PC_OFFSET_X_M 0.0f

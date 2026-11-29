@@ -173,23 +173,45 @@ bool ChassisReadStatus(ChassisStatus_t *result)
     return true;
 }
 
-bool ChassisReadFollowYawRate(float *yaw_rate_rad_s)
+bool ChassisReadYawRateEstimate(ChassisYawRateEstimate_t *out)
 {
-    if (yaw_rate_rad_s == NULL)
-        return false;
+    if (out == NULL) return false;
     ChassisStatus_t snapshot;
+    IMUHeading_t imu;
     float wheel_yaw_rate;
     uint32_t mask = __get_PRIMASK();
     __disable_irq();
     snapshot = published;
+    imu = imu_snapshot;
     wheel_yaw_rate = published_wheel_yaw_rate;
     __set_PRIMASK(mask);
-    const bool valid = snapshot.initialized && snapshot.motors_online &&
-        snapshot.mode == CHASSIS_FOLLOW && isfinite(wheel_yaw_rate) &&
-        (uint32_t)(HAL_GetTick() - snapshot.last_update_ms) <=
-            CHASSIS_CONTROL_MAX_GAP_MS;
-    *yaw_rate_rad_s = valid ? wheel_yaw_rate : 0.0f;
-    return valid;
+    const uint32_t now = HAL_GetTick();
+    const bool control_fresh = snapshot.initialized &&
+        (uint32_t)(now - snapshot.last_update_ms) <= CHASSIS_CONTROL_MAX_GAP_MS;
+    const bool wheel_valid = control_fresh && snapshot.motors_online &&
+        isfinite(wheel_yaw_rate);
+    const bool imu_valid = imu.ready && isfinite(imu.yaw_rate_rad_s) &&
+        (uint32_t)(now - imu.sample_ms) <= IMU_HEADING_MAX_AGE_MS;
+
+    *out = (ChassisYawRateEstimate_t){
+        .wheel_yaw_rate_rad_s = wheel_valid ? wheel_yaw_rate : 0.0f,
+        .sample_ms = imu_valid ? imu.sample_ms : snapshot.last_update_ms,
+    };
+    if (imu_valid) {
+        out->yaw_rate_rad_s = CHASSIS_IMU_YAW_SIGN * imu.yaw_rate_rad_s;
+        out->flags = CHASSIS_YAW_RATE_VALID;
+        if (!wheel_valid) out->flags |= CHASSIS_YAW_RATE_DEGRADED;
+        else if (fabsf(out->yaw_rate_rad_s - wheel_yaw_rate) >
+                 CHASSIS_YAW_RATE_DISAGREE_RAD_S)
+            out->flags |= CHASSIS_YAW_RATE_DISAGREE;
+        return true;
+    }
+    if (wheel_valid) {
+        out->yaw_rate_rad_s = wheel_yaw_rate;
+        out->flags = CHASSIS_YAW_RATE_VALID | CHASSIS_YAW_RATE_DEGRADED;
+        return true;
+    }
+    return false;
 }
 
 static void Lock(ChassisStopReason_e reason, uint8_t require_stop)

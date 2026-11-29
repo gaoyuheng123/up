@@ -306,8 +306,8 @@ void ShootSetMode(void)
     ShootTestApplyFrictionMode();
     return;
 #else
-    PcUsbSnapshot vision = {0};
 #if PC_LINK_ENABLE
+    PcUsbSnapshot vision = {0};
     PcUsbRead(&vision);
 #endif
     bool visual_track = false;

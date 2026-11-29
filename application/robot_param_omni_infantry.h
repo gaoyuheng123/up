@@ -162,6 +162,7 @@
 #define CHASSIS_SPIN_COMMAND_MAX (CHASSIS_SPIN_WZ_HIGH + MAX_OUT_CHASSIS_YAW_RATE)
 #define CHASSIS_SPIN_EXIT_RATE (0.15f) // 退出旋转后降至此角速度以内才捕获新航向
 #define CHASSIS_YAW_RATE_PERIOD_MS 10U
+#define CHASSIS_YAW_RATE_DISAGREE_RAD_S (1.0f)
 /* 松杆捕获当前朝向并保持；有旋转输入时立即让位给遥控角速度。
  * 外环20ms，输入角度误差rad、输出目标角速度rad/s；先只用P。 */
 #define CHASSIS_HEADING_ENABLE 1

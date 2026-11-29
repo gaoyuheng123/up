@@ -49,8 +49,9 @@
 #define __HEAT_IMU 1  // 加热IMU(防止Debug时因断点导致pid失效产生过热，烧坏IMU)
 #define __IMU_CONTROL_TEMPERATURE 35 // (度)IMU目标控制温度
 
-/* C 板相对原标定位姿绕板法向（Z）旋转 180° 安装：
- * 补偿后 INS 求解系与原先机械系约定一致，WorldYaw/Pitch 安装四元数不用改。 */
+/* C 板安装：枪管 +X，板前朝机械 −X（绕 Z 转 180°）。
+ * 与 BMI088_BOARD_INSTALL_SPIN_MATRIX 一起在解算前完成轴向对齐；
+ * 解算后不再乘 MechFlu / Rz(+90) 虚拟层。 */
 #define __BOARD_INSTALL_SPIN_MATRIX    \
 {-1.0f, 0.0f, 0.0f},                    \
 {0.0f, -1.0f, 0.0f},                    \

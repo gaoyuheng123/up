@@ -5,7 +5,6 @@
 #include <math.h>
 
 #include "robot_param.h"
-#include "mech_flu.h"
 
 #if (GIMBAL_TYPE == GIMBAL_DOUBLE_YAW) && (ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL)
 #include "bsp_log.h"
@@ -366,7 +365,13 @@ void LingzuPitchSetJointTarget(float target_rad)
 void LingzuPitchSetJointVelocity(float velocity_rad_s)
 {
     pitch_joint_velocity = isfinite(velocity_rad_s) ?
-        fmaxf(-DOUBLE_YAW_PITCH_RC_MAX_RATE, fminf(DOUBLE_YAW_PITCH_RC_MAX_RATE, velocity_rad_s)) : 0.0f;
+        fmaxf(-DOUBLE_YAW_PITCH_JOINT_VEL_MAX,
+              fminf(DOUBLE_YAW_PITCH_JOINT_VEL_MAX, velocity_rad_s)) : 0.0f;
+}
+void LingzuPitchSetTorqueFeedforward(float torque_nm)
+{
+    if (!isfinite(torque_nm)) return;
+    pitch_torque_ff = fmaxf(LINGZU_TORQUE_MIN, fminf(LINGZU_TORQUE_MAX, torque_nm));
 }
 void LingzuPitchSetImuTrack(float imu_pitch_err_rad, float rate_cmd_rad_s,
                             float torque_ff_nm)
@@ -661,7 +666,8 @@ void LingzuPitchInit(void)
     pitch_joint_velocity = 0.0f;
     pitch_imu_track = false;
     pitch_observe_only = false;
-    pitch_imu_err = pitch_rate_cmd = pitch_torque_ff = 0.0f;
+    pitch_imu_err = pitch_rate_cmd = 0.0f;
+    pitch_torque_ff = GIMBAL_PITCH_MOTION_TORQUE_FF;
     state = failed_phase = WAIT_NEUTRAL;
     failed_status = HAL_OK;
     startup_retry_pending = neutral_timing = false;

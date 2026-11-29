@@ -4,8 +4,6 @@
 #include "bsp_log.h"
 #include "usbd_cdc_if.h"
 #include "usb_device.h"
-#include "mech_flu.h"
-
 #include <string.h>
 
 extern USBD_HandleTypeDef hUsbDeviceFS;
@@ -29,10 +27,10 @@ static uint8_t tx[SP_VISION_TX_BYTES];
 static uint32_t last_tx;
 static uint32_t last_log;
 
-/* Solver → mechanical FLU for MiniPC (same map as WorldYaw protocol pitch). */
+/* INS 已在 board_rotate 后对齐机械 FLU，上行直接发解算四元数。 */
 static void CopyVisionGimbalQuaternion(float out[4], const float solver_q[4])
 {
-    MechFluFromSolverQ(solver_q, out);
+    memcpy(out, solver_q, 4U * sizeof(float));
 }
 
 void PcUsbReceiveISR(const uint8_t *bytes, uint32_t len)

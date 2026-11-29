@@ -11,6 +11,7 @@
 #include "CAN_cmd_damiao.h"
 #include "CAN_receive.h"
 #include "IMU.h"
+#include "chassis.h"
 #include "dual_yaw_can.h"
 #include "macro_typedef.h"
 #include "motor.h"
@@ -34,7 +35,6 @@ _Static_assert(BIG_YAW_SPEED_MAX_RAD_S <= BIG_YAW_DRIVER_VMAX_RAD_S,
 
 static Motor_s big_yaw_motor;
 static GimbalYawDoubleDebug_t debug;
-static IMUHeading_t imu;
 static bool encoder_seen;
 static bool control_active;
 static bool peer_was_online;
@@ -84,7 +84,6 @@ void GimbalInit(void)
 {
     memset(&big_yaw_motor, 0, sizeof(big_yaw_motor));
     memset(&debug, 0, sizeof(debug));
-    memset(&imu, 0, sizeof(imu));
 
     MotorInit(&big_yaw_motor, BIG_YAW_ID, BIG_YAW_CAN, DM_4310,
               BIG_YAW_DIRECTION, BIG_YAW_REDUCTION_RATIO, DM_MODE_SPEED);
@@ -128,7 +127,10 @@ void GimbalObserver(void)
     }
 
     debug.relative_angle_rad = WrapAngle(debug.accumulated_angle_rad);
-    debug.imu_ready = IMU_ReadHeading(&imu);
+    ChassisYawRateEstimate_t rate = {0};
+    const bool rate_valid = ChassisReadYawRateEstimate(&rate);
+    debug.imu_ready = rate_valid &&
+        !(rate.flags & CHASSIS_YAW_RATE_DEGRADED);
     debug.peer_online = BoardLinkPeerOnline();
     if (debug.peer_online) debug.peer_seen = true;
 
@@ -140,27 +142,33 @@ void GimbalObserver(void)
     }
     peer_was_online = debug.peer_online;
 
-    if (debug.imu_ready) {
-        debug.heading_rad = WrapAngle(CHASSIS_IMU_YAW_SIGN * imu.yaw_rad +
-                                      debug.accumulated_angle_rad);
+    if (rate_valid) {
+        debug.chassis_rate_rad_s = rate.yaw_rate_rad_s;
         debug.platform_rate_rad_s =
-            CHASSIS_IMU_YAW_SIGN * imu.yaw_rate_rad_s +
+            debug.chassis_rate_rad_s +
             (debug.motor_online ? BIG_YAW_MOTOR_SIGN * big_yaw_motor.fdb.vel : 0.0f);
+    } else {
+        debug.chassis_rate_rad_s = 0.0f;
+        debug.platform_rate_rad_s = 0.0f;
     }
 
-    debug.ready = debug.configured && debug.motor_online && debug.imu_ready &&
+    debug.ready = debug.configured && debug.motor_online &&
         debug.peer_online && big_yaw_motor.fdb.state == DM_STATE_ENABLE &&
         debug.home_state == BIG_YAW_HOME_READY;
 
     BigYawFeedback_t feedback = {
-        .heading_rad = debug.heading_rad,
+        .chassis_rate_rad_s = debug.chassis_rate_rad_s,
         .relative_angle_rad = debug.relative_angle_rad,
         .platform_rate_rad_s = debug.platform_rate_rad_s,
         .sample_ms = HAL_GetTick()
     };
     if (debug.motor_online) feedback.flags |= BIG_YAW_MOTOR_ONLINE;
-    if (debug.motor_online && debug.imu_ready)
-        feedback.flags |= BIG_YAW_FEEDBACK_VALID;
+    if (debug.motor_online) feedback.flags |= BIG_YAW_FEEDBACK_VALID;
+    if (rate_valid) feedback.flags |= BIG_YAW_RATE_VALID;
+    if (rate.flags & CHASSIS_YAW_RATE_DEGRADED)
+        feedback.flags |= BIG_YAW_RATE_DEGRADED;
+    if (rate.flags & CHASSIS_YAW_RATE_DISAGREE)
+        feedback.flags |= BIG_YAW_RATE_DISAGREE;
     if (debug.ready) feedback.flags |= BIG_YAW_READY;
     BoardLinkPublishBigYawFeedback(&feedback);
 }
@@ -216,7 +224,7 @@ void GimbalConsole(void)
     }
 
     if (debug.home_state != BIG_YAW_HOME_READY) {
-        const bool local_ready = debug.motor_online && debug.imu_ready &&
+        const bool local_ready = debug.motor_online &&
             debug.peer_online && big_yaw_motor.fdb.state == DM_STATE_ENABLE &&
             debug.timing_ok;
 
@@ -260,25 +268,19 @@ void GimbalConsole(void)
     big_yaw_motor.set.vel = 0.0f;
 
     if (debug.armed) {
-        if (!control_active) debug.reference_rad = debug.heading_rad;
-        debug.target_rad = WrapAngle(command.heading_target_rad);
-        debug.reference_rad = WrapAngle(debug.reference_rad +
-            Limit(WrapAngle(debug.target_rad - debug.reference_rad),
-                  BIG_YAW_REFERENCE_RATE_RAD_S * elapsed_ms * 0.001f));
-        debug.world_rate_target_rad_s = Limit(
-            BIG_YAW_ANGLE_KP * WrapAngle(debug.reference_rad - debug.heading_rad) -
-                BIG_YAW_ANGLE_KD * debug.platform_rate_rad_s,
-            BIG_YAW_MAX_WORLD_RATE_RAD_S);
-
-        /* 对地航向速度减去底盘角速度，再换算为电机原始方向。 */
-        big_yaw_motor.set.vel = BIG_YAW_MOTOR_SIGN * Limit(
-            debug.world_rate_target_rad_s -
-                CHASSIS_IMU_YAW_SIGN * imu.yaw_rate_rad_s,
+        if (!control_active) debug.reference_rad = debug.accumulated_angle_rad;
+        debug.target_rad = debug.accumulated_angle_rad +
+            WrapAngle(command.relative_target_rad - debug.relative_angle_rad);
+        debug.reference_rad += Limit(debug.target_rad - debug.reference_rad,
+            BIG_YAW_REFERENCE_RATE_RAD_S * elapsed_ms * 0.001f);
+        debug.joint_rate_target_rad_s = Limit(
+            BIG_YAW_ANGLE_KP * (debug.reference_rad - debug.accumulated_angle_rad),
             BIG_YAW_SPEED_MAX_RAD_S);
+        big_yaw_motor.set.vel = BIG_YAW_MOTOR_SIGN * debug.joint_rate_target_rad_s;
     } else {
-        debug.target_rad = debug.heading_rad;
-        debug.reference_rad = debug.heading_rad;
-        debug.world_rate_target_rad_s = 0.0f;
+        debug.target_rad = debug.accumulated_angle_rad;
+        debug.reference_rad = debug.accumulated_angle_rad;
+        debug.joint_rate_target_rad_s = 0.0f;
     }
 
     debug.motor_rate_target_rad_s = big_yaw_motor.set.vel;
@@ -291,8 +293,7 @@ void GimbalSendCmd(void)
     const bool driver_fault = debug.motor_online &&
         big_yaw_motor.fdb.state != DM_STATE_ENABLE &&
         big_yaw_motor.fdb.state != DM_STATE_DISABLE;
-    const bool allow_driver = debug.configured && debug.peer_online &&
-        debug.imu_ready && !driver_fault;
+    const bool allow_driver = debug.configured && debug.peer_online && !driver_fault;
 
     debug.tx_ok = true;
 

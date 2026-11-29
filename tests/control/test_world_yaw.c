@@ -2,7 +2,6 @@
 #include <math.h>
 #include <stdio.h>
 #include "world_yaw.h"
-#include "mech_flu.h"
 
 static const float pi = 3.14159265358979323846f;
 uint32_t DWT_GetCycleCount(void){return 0;}
@@ -26,16 +25,17 @@ static void test_attitude(void)
 {
     WorldYawPose pose;
     for (int i=-2;i<=2;i++) {
-        const float p=i*0.2f, c=cosf(p/2), s=sinf(p/2), h=sqrtf(0.5f);
-        const float q[4]={c*h,-s*h,s*h,-c*h};
-        const float gyro[3]={0, -2*sinf(p), 2*cosf(p)};
+        /* 机械 FLU：纯 pitch p，q/gyro 已在安装矩阵之后。 */
+        const float p=i*0.2f, c=cosf(p/2), s=sinf(p/2);
+        const float q[4]={c, 0.0f, s, 0.0f};
+        const float gyro[3]={0.0f, 0.0f, 2.0f * cosf(p)};
         assert(WorldYawObserve(q,gyro,p,0,&pose));
         assert(fabsf(pose.yaw)<1e-5f);
         assert(fabsf(pose.pitch - p)<1e-5f);
         assert(fabsf(pose.yaw_rate-2)<1e-5f);
         assert(fabsf(pose.platform_yaw)<1e-5f);
         assert(fabsf(pose.joint_jacobian-1)<1e-5f);
-        const float pitch_only[3]={-1,0,0};
+        const float pitch_only[3]={0.0f, 1.0f, 0.0f};
         assert(WorldYawObserve(q,pitch_only,p,0,&pose));
         assert(fabsf(pose.yaw_rate)<1e-5f);
         assert(fabsf(pose.pitch_rate - 1.0f)<1e-4f);

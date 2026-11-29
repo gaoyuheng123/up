@@ -41,17 +41,17 @@ int main(void)
     double_yaw.rc.rc.s[RC_SW_LEFT]=RC_SW_MID;
     double_yaw.rc.mouse.press_r=1;
     double_yaw.feedback.seen=true;
-    double_yaw.feedback.heading=0.5f;
+    double_yaw.feedback.relative_angle=0.5f;
     double_yaw.pc.online=double_yaw.pc.command_valid=true;
     double_yaw.pc.command.mode=SP_VISION_SEARCH;
     double_yaw.pc.command.big_yaw_yaw=0.4f;
     double_yaw.pc.command.big_yaw_pitch=0.2f;
-    double_yaw.estimated_angle=0.3f;
+    double_yaw.imu_yaw_angle=0.3f;
     assert(ApplyVisionCommand());
     assert(fabsf(double_yaw.big_target-0.9f)<1e-6f);
-    assert(double_yaw.small_target==0); /* old implementation holds 0.3 instead */
+    assert(fabsf(double_yaw.small_target-double_yaw.imu_yaw_angle)<1e-6f);
     assert(double_yaw.speed_feedforward==0 && !double_yaw.world_selected);
-    double_yaw.feedback.heading=0.7f;
+    double_yaw.feedback.relative_angle=0.7f;
     assert(ApplyVisionCommand());
     assert(fabsf(double_yaw.big_target-0.9f)<1e-6f); /* duplicate is not accumulated */
     double_yaw.pc.command.big_yaw_yaw=0.2f;
@@ -80,6 +80,6 @@ int main(void)
     assert(ApplyVisionCommand());GimbalConsole();assert(double_yaw.output==0);
     double_yaw.pc.command.mode=SP_VISION_SEARCH;
     assert(ApplyVisionCommand());assert(!double_yaw.world_selected);
-    assert(double_yaw.small_target==0);
+    assert(fabsf(double_yaw.small_target-double_yaw.imu_yaw_angle)<1e-6f);
     puts("PASS vision integration: search recenter/latch, world v/a, stale hold and IMU fault");
 }

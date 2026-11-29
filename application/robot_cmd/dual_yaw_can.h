@@ -65,7 +65,10 @@ enum { BOARD_MODE_DISABLED, BOARD_MODE_NORMAL, BOARD_MODE_FOLLOW, BOARD_MODE_SPI
 enum {
     BIG_YAW_FEEDBACK_VALID = 1U << 0,
     BIG_YAW_MOTOR_ONLINE = 1U << 1,
-    BIG_YAW_READY = 1U << 2
+    BIG_YAW_READY = 1U << 2,
+    BIG_YAW_RATE_VALID = 1U << 3,
+    BIG_YAW_RATE_DEGRADED = 1U << 4,
+    BIG_YAW_RATE_DISAGREE = 1U << 5
 };
 enum { BIG_YAW_REQUEST_HOLD, BIG_YAW_REQUEST_AIM, BIG_YAW_REQUEST_SCAN };
 
@@ -91,7 +94,7 @@ typedef struct {
 
 /* index = 1: 下板大 Yaw 反馈 */
 typedef struct {
-    float heading_rad;
+    float chassis_rate_rad_s;
     float relative_angle_rad;
     float platform_rate_rad_s;
     uint8_t flags;
@@ -123,9 +126,9 @@ typedef struct {
     uint32_t received_ms;
 } BoardNavigation_t;
 
-/* index = 1: 大 Yaw 航向角目标指令 */
+/* index = 1: 大 Yaw 相对编码器角目标指令 */
 typedef struct {
-    float heading_target_rad;
+    float relative_target_rad;
     uint8_t request;
     bool valid;
     uint8_t seq;

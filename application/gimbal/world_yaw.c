@@ -1,5 +1,5 @@
 #include "world_yaw.h"
-#include "mech_flu.h"
+#include "robot_param.h"
 #include <math.h>
 #include <string.h>
 
@@ -8,7 +8,10 @@ static float wrap(float x) { return remainderf(x, 2.0f * pi); }
 static float clamp(float x, float lo, float hi) { return fmaxf(lo, fminf(x, hi)); }
 static void multiply(const float a[4], const float b[4], float o[4])
 {
-    MechFluQuatMultiply(a, b, o);
+    o[0] = a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3];
+    o[1] = a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2];
+    o[2] = a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1];
+    o[3] = a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0];
 }
 static float heading(const float q[4])
 {
@@ -36,19 +39,22 @@ bool WorldYawObserve(const float q[4], const float gyro[3],
     for (unsigned i = 0; i < 3; i++)
         if (!isfinite(gyro[i]) || fabsf(gyro[i]) > 35) return false;
     if (norm < 0.25f || norm > 2.25f) return false;
-    /* q_M = q_I * Rz(+90): C板前向朝枪管 −X，见 mech_flu.h。w_M 用 Rz(−90) 映 gyro。 */
+    /*
+     * INS.q / gyro 已在 IMU_task 内经 BMI088 矩阵 + __BOARD_INSTALL_SPIN_MATRIX
+     * 转到机械 FLU；不再做解算后的虚拟坐标乘转。
+     */
     float m[4];
-    MechFluFromSolverQ(q, m);
-    for (unsigned i = 0; i < 4; i++) m[i] /= sqrtf(norm);
+    const float inv = 1.0f / sqrtf(norm);
+    for (unsigned i = 0; i < 4; i++) m[i] = q[i] * inv;
     const float roll = atan2f(2 * (m[0] * m[1] + m[2] * m[3]), 1 - 2 * (m[1] * m[1] + m[2] * m[2]));
     const float pitch = asinf(clamp(2 * (m[0] * m[2] - m[3] * m[1]), -1, 1));
     const float cp = cosf(pitch);
     if (fabsf(cp) < 0.5f) return false;
     out->yaw = heading(m);
     out->pitch = pitch;
-    out->yaw_rate = (sinf(roll) * (-gyro[0]) + cosf(roll) * gyro[2]) / cp;
-    out->pitch_rate = cosf(roll) * (-gyro[0]) - sinf(roll) * gyro[2];
-    /* 关节与 FLU pitch 同号；undo 用 IMU_TO_JOINT（实机 +1）映到 flu。 */
+    /* ZYX：ω 已在机械系。 */
+    out->yaw_rate = (sinf(roll) * gyro[1] + cosf(roll) * gyro[2]) / cp;
+    out->pitch_rate = cosf(roll) * gyro[1] - sinf(roll) * gyro[2];
     const float flu_pitch_joint = DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN * pitch_joint;
     const float undo_pitch[4] = {cosf(flu_pitch_joint / 2), 0, sinf(flu_pitch_joint / 2), 0};
     const float undo_small[4] = {cosf(small_joint / 2), 0, 0, -sinf(small_joint / 2)};

@@ -54,6 +54,8 @@ void LingzuPitchSetImuTrack(float imu_pitch_err_rad, float rate_cmd_rad_s,
 void LingzuPitchClearImuTrack(void);
 /* 限位标定：RUNNING 后只发零增益 MIT， encoders 仍更新。 */
 void LingzuPitchSetObserveOnly(bool enable);
+/* MIT 力矩前馈（N·m），默认重力补偿；视觉加速度前馈叠在这上面。 */
+void LingzuPitchSetTorqueFeedforward(float torque_nm);
 void LingzuPitchStep(bool online, bool control_allowed, int16_t stick);
 float LingzuPitchJointPosition(void);
 float LingzuPitchMotorPosition(void);
