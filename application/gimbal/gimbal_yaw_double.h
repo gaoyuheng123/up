@@ -23,11 +23,18 @@
 #define BIG_YAW_DIRECTION 1
 #define BIG_YAW_MECHANICAL_ZERO_XOUT_RAD (-0.0859029293f)
 
-#define BIG_YAW_ANGLE_KP 8.0f
-#define BIG_YAW_REFERENCE_RATE_RAD_S 1.0f
-/* 软件侧发给 DM 速度环的 |set.vel| 上限；驱动器协议量程仍为 ±30 rad/s。 */
-#define BIG_YAW_SPEED_MAX_RAD_S 5.0f
+/* 速度 = Kp×编码器差 − Kd×关节速度。小 Yaw 在 ±DEADBAND 内大 Yaw 不跟。 */
+#define BIG_YAW_ANGLE_KP 4.0f
+#define BIG_YAW_ANGLE_KD 0.6f
+#define BIG_YAW_SPEED_MAX_RAD_S 8.0f
+/* 小 Yaw 编码器死区：进入 ±45° 后大 Yaw 停止跟随；须超过 ±60° 才再追，
+ * 避免在 45° 附近进进出出打摆。 */
+#define BIG_YAW_FOLLOW_DEADBAND_RAD 0.785398163f       /* 45° 进入 */
+#define BIG_YAW_FOLLOW_DEADBAND_OUT_RAD 1.04719755f    /* 60° 退出 */
 #define BIG_YAW_MOTOR_SIGN (CHASSIS_GIMBAL_YAW_SIGN * BIG_YAW_DIRECTION)
+_Static_assert(BIG_YAW_FOLLOW_DEADBAND_RAD > 0.0f, "deadband must be positive");
+_Static_assert(BIG_YAW_FOLLOW_DEADBAND_OUT_RAD > BIG_YAW_FOLLOW_DEADBAND_RAD,
+               "deadband-out must be wider than deadband");
 
 #define BIG_YAW_HOME_KP 4.0f
 #define BIG_YAW_HOME_MAX_RATE_RAD_S 1.0f

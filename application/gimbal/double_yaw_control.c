@@ -29,6 +29,7 @@
 #include "world_yaw_calibration.h"
 #include <stdio.h>
 #endif
+#include "gimbal_yaw_double.h"
 #include "pid.h"
 #include "remote_control.h"
 #include "bsp_can.h"
@@ -146,6 +147,7 @@ typedef struct {
     uint32_t last_update_ms;
 
     float big_target;
+    bool big_yaw_follow_hold; /* 小 Yaw 落入 ±45° 死区后大 Yaw 不跟编码器 */
     bool command_valid;
     BoardNavigation_t navigation;
     float spin_phase_rad;
@@ -455,6 +457,7 @@ static void ResetControl(void)
     double_yaw.active = false;
     double_yaw.was_active = false;
     double_yaw.command_valid = false;
+    double_yaw.big_yaw_follow_hold = false;
     double_yaw.output = 0.0f;
     double_yaw.speed_feedforward = 0.0f;
     double_yaw.current_feedforward = 0.0f;
@@ -716,14 +719,8 @@ static bool ApplyVisionCommand(void)
             .pose=double_yaw.world_pose};
         WorldYawStep(&double_yaw.world, &double_yaw_world_config, &input, &double_yaw.world_output);
         double_yaw.command_valid = double_yaw.world_output.valid;
-        if (double_yaw.world_output.valid) {
-            /* 相对协议：大 Yaw 目标 = 当前相对角 + 世界参考相对平台航向的偏差。 */
-            double_yaw.big_target = WrapAngle(
-                double_yaw.feedback.relative_angle +
-                WrapAngle(double_yaw.world_output.angle_reference -
-                          double_yaw.world_pose.pitch_yaw_offset -
-                          double_yaw.world_pose.platform_yaw));
-        }
+        /* 大 Yaw 不在这里写目标。自瞄时小 Yaw 锁世界航向，
+         * 大 Yaw 仍由 UpdateBigYawTarget 按编码器角归中。 */
         if (double_yaw.world_pose_valid) {
             if (aiming) {
                 /* Pitch：kv 缩放角速度；加速度经 j_pitch(=PITCH_ACC_FF_KA)→MIT 力矩前馈。 */
@@ -799,8 +796,18 @@ static void UpdateHome(void)
         double_yaw.timing_ok &&
         (!DOUBLE_YAW_REQUIRE_PEER || board_ok);
 
-    if (double_yaw.home_state == DOUBLE_YAW_HOME_READY ||
-        double_yaw.home_state == DOUBLE_YAW_HOME_ERROR) return;
+    if (double_yaw.home_state == DOUBLE_YAW_HOME_READY) return;
+
+    /* ERROR 可恢复：条件恢复后重新回中，避免卡死导致遥控全无。 */
+    if (double_yaw.home_state == DOUBLE_YAW_HOME_ERROR) {
+        if (enabled) {
+            double_yaw.home_state = DOUBLE_YAW_HOME_WAIT;
+            double_yaw.output = 0.0f;
+            PID_clear(&double_yaw.speed_pid);
+        }
+        return;
+    }
+
     if (!enabled) {
         double_yaw.home_state = DOUBLE_YAW_HOME_WAIT;
         double_yaw.output = 0.0f;
@@ -812,8 +819,10 @@ static void UpdateHome(void)
         double_yaw.home_started_ms = double_yaw.home_settled_ms = double_yaw.now;
     }
     if ((uint32_t)(double_yaw.now - double_yaw.home_started_ms) >= DOUBLE_YAW_HOME_TIMEOUT_MS) {
-        double_yaw.home_state = DOUBLE_YAW_HOME_ERROR;
+        /* 超时不永久锁死：回到 WAIT 下一圈再试。 */
+        double_yaw.home_state = DOUBLE_YAW_HOME_WAIT;
         double_yaw.output = 0.0f;
+        PID_clear(&double_yaw.speed_pid);
         return;
     }
     if (fabsf(double_yaw.encoder_angle) > DOUBLE_YAW_HOME_TOLERANCE_RAD ||
@@ -830,37 +839,45 @@ static void UpdateHome(void)
 static bool AllocateTargets(float target_heading)
 {
     const float err = WrapAngle(target_heading - double_yaw.imu_yaw_angle);
-    const float small_share = Clamp(err, -DOUBLE_YAW_SMALL_LIMIT_RAD,
-                                    DOUBLE_YAW_SMALL_LIMIT_RAD);
+    /* 目标不能超过编码器还剩的行程，否则角度环会顶着限位继续要力矩。 */
+    const float room_pos = DOUBLE_YAW_SMALL_LIMIT_RAD - double_yaw.encoder_angle;
+    const float room_neg = DOUBLE_YAW_SMALL_LIMIT_RAD + double_yaw.encoder_angle;
+    const float small_share = Clamp(err, -room_neg, room_pos);
     const float excess = err - small_share;
     double_yaw.small_target =
         WrapAngle(double_yaw.imu_yaw_angle + small_share);
-    if (fabsf(excess) <= 1.0e-6f) return false;
-    /* 超出小Yaw行程的世界误差由大Yaw相对角一次性承担，避免每周期重复累加。 */
-    double_yaw.big_target = WrapAngle(
-        double_yaw.feedback.relative_angle + excess);
-    return true;
+    return fabsf(excess) > 1.0e-6f;
 }
 
+/* 进入 ±45° 后粘住：校正量清零，大 Yaw 不再追小 Yaw；只有 |enc|>60° 才再跟。
+ * 小陀螺的底盘角速度前馈在死区内也保留。 */
 static void UpdateBigYawTarget(bool hold_search_target)
 {
-    float target_rate = 0.0f;
     if (hold_search_target) {
-        /* SEARCH锁存扫描角时不回中，但仍要在小陀螺下按实际底盘转速反转。 */
         if (double_yaw.navigation.mode != BOARD_MODE_SPIN) return;
-        target_rate = -double_yaw.feedback.chassis_rate;
-    } else {
-        target_rate = Clamp(
-            DOUBLE_YAW_BIG_RECENTER_KP * double_yaw.encoder_angle,
-            -DOUBLE_YAW_BIG_RECENTER_MAX_RATE,
-            DOUBLE_YAW_BIG_RECENTER_MAX_RATE);
-        if (double_yaw.navigation.mode == BOARD_MODE_SPIN)
-            target_rate -= double_yaw.feedback.chassis_rate;
+        const float target_rate = Clamp(
+            -double_yaw.feedback.chassis_rate,
+            -DOUBLE_YAW_BIG_TARGET_MAX_RATE, DOUBLE_YAW_BIG_TARGET_MAX_RATE);
+        double_yaw.big_target = WrapAngle(
+            double_yaw.big_target + target_rate * double_yaw.dt);
+        return;
     }
-    target_rate = Clamp(target_rate, -DOUBLE_YAW_BIG_TARGET_MAX_RATE,
-                        DOUBLE_YAW_BIG_TARGET_MAX_RATE);
+
+    const float abs_enc = fabsf(double_yaw.encoder_angle);
+    if (double_yaw.big_yaw_follow_hold) {
+        if (abs_enc > BIG_YAW_FOLLOW_DEADBAND_OUT_RAD)
+            double_yaw.big_yaw_follow_hold = false;
+    } else if (abs_enc <= BIG_YAW_FOLLOW_DEADBAND_RAD) {
+        double_yaw.big_yaw_follow_hold = true;
+    }
+
+    /* 死区内校正量必须为 0：大 Yaw 目标锁在当前相对角，不再追编码器。 */
+    float correction =
+        double_yaw.big_yaw_follow_hold ? 0.0f : double_yaw.encoder_angle;
+    if (double_yaw.navigation.mode == BOARD_MODE_SPIN)
+        correction -= double_yaw.feedback.chassis_rate / BIG_YAW_ANGLE_KP;
     double_yaw.big_target = WrapAngle(
-        double_yaw.big_target + target_rate * double_yaw.dt);
+        double_yaw.feedback.relative_angle + correction);
 }
 
 #if DOUBLE_YAW_DIAG_LOG
@@ -963,26 +980,31 @@ void GimbalReference(void)
     /* 上板单机测试：忽略下板从未上线或运行中掉线，不复位回零与控制状态。 */
     (void)board_ok;
 #endif
-    UpdateRemoteNavigation();
 #if PC_LINK_ENABLE
     PublishPcPose();
 #endif
 
     UpdateHome();
-    /* Pitch 摇杆与小Yaw回零解耦：只要遥控在线就更新 Pitch 参考。 */
-    if (double_yaw.rc_online) UpdateManualPitchTarget();
 #if PC_LINK_ENABLE
     double_yaw.pitch_imu_cmd_active = false;
 #endif
+    /* 初始化/回零未完成：不吃遥控，避免 pitch/航向/底盘指令积分饱和。 */
     if (double_yaw.home_state != DOUBLE_YAW_HOME_READY) {
+        memset(&double_yaw.navigation, 0, sizeof(double_yaw.navigation));
+        (void)UpdateSpinYawRate(false, 0.0f, double_yaw.dt, true);
+        double_yaw.pitch_velocity_joint = 0.0f;
         double_yaw.command_valid = false;
         double_yaw.active = false;
+        double_yaw.was_active = false;
 #if PC_LINK_ENABLE
-        /* 小 yaw 还在回中时，pitch 已经用 IMU 回到水平。 */
+        /* 回中期间只做水平保持，不积分摇杆。 */
         RunManualPitchImu();
 #endif
         return;
     }
+
+    UpdateRemoteNavigation();
+    if (double_yaw.rc_online) UpdateManualPitchTarget();
     double_yaw.active =
         (!VISION_REMOTE_INTERLOCK_ENABLE || double_yaw.rc_online) &&
         !double_yaw.motor.offline &&
@@ -1002,6 +1024,16 @@ void GimbalReference(void)
         double_yaw.manual_heading = double_yaw.imu_yaw_angle;
         double_yaw.axis_target = double_yaw.imu_yaw_angle;
         double_yaw.big_target = double_yaw.feedback.relative_angle;
+        double_yaw.big_yaw_follow_hold = false;
+        double_yaw.pitch_target_joint = LingzuPitchJointPosition();
+        double_yaw.pitch_velocity_joint = 0.0f;
+#if PC_LINK_ENABLE
+        if (double_yaw.world_pose_valid) {
+            double_yaw.manual_pitch_imu_ref = double_yaw.world_pose.pitch;
+            double_yaw.manual_pitch_imu_ref_valid = true;
+        }
+        WorldPitchReset(&double_yaw.world_pitch);
+#endif
         PID_clear(&double_yaw.angle_pid);
         PID_clear(&double_yaw.speed_pid);
     }
@@ -1050,10 +1082,8 @@ void GimbalReference(void)
         double_yaw.command_valid = true;
     }
 #if PC_LINK_ENABLE
-    /* WorldYaw AIM 已写好相对目标；再跑回中会和世界系抢大 Yaw。
-     * SEARCH 锁存时仍要按 −chassis_rate 反转。 */
-    if (!double_yaw.world_selected)
-        UpdateBigYawTarget(double_yaw.search_latched);
+    /* 手动和自瞄都按小 Yaw 编码器归中。SEARCH 锁存扫描角时不覆盖。 */
+    UpdateBigYawTarget(double_yaw.search_latched && !double_yaw.world_selected);
 #else
     UpdateBigYawTarget(false);
     double_yaw.command_valid = true;
@@ -1071,11 +1101,13 @@ void GimbalReference(void)
 void GimbalConsole(void)
 {
     if (double_yaw.home_state == DOUBLE_YAW_HOME_CENTER) {
-        /* 回中态：按编码器角成比例给速度目标，速度环把轴带回中位。 */
+        /* 回中态：按编码器角成比例给速度目标；清积分，只用比例把轴带回中位。 */
         const float speed_target = Clamp(-DOUBLE_YAW_HOME_KP * double_yaw.encoder_angle,
             -DOUBLE_YAW_HOME_MAX_RATE, DOUBLE_YAW_HOME_MAX_RATE);
+        double_yaw.speed_pid.Iout = 0.0f;
         double_yaw.output = PID_calc(
             &double_yaw.speed_pid, double_yaw.motor_speed, speed_target);
+        double_yaw.speed_pid.Iout = 0.0f;
     }
 #if PC_LINK_ENABLE
     else if (double_yaw.active && double_yaw.world_selected) {
@@ -1096,6 +1128,14 @@ void GimbalConsole(void)
             double_yaw.imu_yaw_angle, wrapped_axis_target) +
             double_yaw.speed_feedforward;
         speed_target = Clamp(speed_target, -DOUBLE_YAW_SPEED_MAX, DOUBLE_YAW_SPEED_MAX);
+        /* 编码器已经在限位上时，不再往外要速度，并清掉往外的速度环积分。 */
+        if (double_yaw.encoder_angle >= DOUBLE_YAW_SMALL_LIMIT_RAD) {
+            if (speed_target > 0.0f) speed_target = 0.0f;
+            if (double_yaw.speed_pid.Iout > 0.0f) double_yaw.speed_pid.Iout = 0.0f;
+        } else if (double_yaw.encoder_angle <= -DOUBLE_YAW_SMALL_LIMIT_RAD) {
+            if (speed_target < 0.0f) speed_target = 0.0f;
+            if (double_yaw.speed_pid.Iout < 0.0f) double_yaw.speed_pid.Iout = 0.0f;
+        }
         /* I_cmd = PIDvel + ka * yaw_acc */
         double_yaw.output = PID_calc(
             &double_yaw.speed_pid, double_yaw.imu_yaw_rate, speed_target) +
@@ -1138,12 +1178,14 @@ void GimbalSendCmd(void)
         DOUBLE_YAW_SMALL_CAN, DOUBLE_YAW_SMALL_ID <= 4U ? 0x1FFU : 0x2FFU,
         slots[0], slots[1], slots[2], slots[3]);
     if (motor_tx != HAL_OK) {
-        /* 小 Yaw 发送失败属于致命故障：回中态转错误态，并复位整条云台链路。 */
-        if (double_yaw.home_state == DOUBLE_YAW_HOME_CENTER)
-            double_yaw.home_state = DOUBLE_YAW_HOME_ERROR;
+        /* 单次 CAN 失败不永久 ERROR：回中退回 WAIT 重试，避免整机卡死。 */
+        if (double_yaw.home_state == DOUBLE_YAW_HOME_CENTER ||
+            double_yaw.home_state == DOUBLE_YAW_HOME_ERROR)
+            double_yaw.home_state = DOUBLE_YAW_HOME_WAIT;
         ResetControl();
         double_yaw.command_valid = false;   // 撤销大 Yaw 目标指令
         double_yaw.navigation.valid = false; // 撤销导航速度发布
+        PID_clear(&double_yaw.speed_pid);
     }
 
 #if PITCH_LIMIT_TEST_ENABLE
@@ -1285,10 +1327,16 @@ static bool encoder_seen;
 static bool control_active;
 static bool peer_was_online;
 static float previous_motor_position;
+static bool big_yaw_cmd_hold; /* 下板对指令误差的粘滞死区 */
 static uint32_t last_control_ms;
 static uint32_t last_state_command_ms;
 static uint32_t home_started_ms;
 static uint32_t home_settled_ms;
+
+static void ResetBigYawFollowState(void)
+{
+    big_yaw_cmd_hold = false;
+}
 
 static float WrapAngle(float value)
 {
@@ -1473,6 +1521,7 @@ void GimbalConsole(void)
 #endif
 
     if (!debug.configured) {
+        ResetBigYawFollowState();
         big_yaw_motor.set.vel = 0.0f;
         debug.armed = false;
         control_active = false;
@@ -1484,6 +1533,7 @@ void GimbalConsole(void)
             debug.peer_online && big_yaw_motor.fdb.state == DM_STATE_ENABLE &&
             debug.timing_ok;
 
+        ResetBigYawFollowState();
         debug.armed = false;
         control_active = false;
         big_yaw_motor.set.vel = 0.0f;
@@ -1524,16 +1574,31 @@ void GimbalConsole(void)
     big_yaw_motor.set.vel = 0.0f;
 
     if (debug.armed) {
-        if (!control_active) debug.reference_rad = debug.accumulated_angle_rad;
-        debug.target_rad = debug.accumulated_angle_rad +
-            WrapAngle(command.relative_target_rad - debug.relative_angle_rad);
-        debug.reference_rad += Limit(debug.target_rad - debug.reference_rad,
-            BIG_YAW_REFERENCE_RATE_RAD_S * elapsed_ms * 0.001f);
-        debug.joint_rate_target_rad_s = Limit(
-            BIG_YAW_ANGLE_KP * (debug.reference_rad - debug.accumulated_angle_rad),
-            BIG_YAW_SPEED_MAX_RAD_S);
+        /* 与上板一致的粘滞死区：|e|≤45° 进入后停跟，须 |e|>60° 才再追。 */
+        const float angle_error = WrapAngle(
+            command.relative_target_rad - debug.relative_angle_rad);
+        const float abs_error = fabsf(angle_error);
+
+        if (big_yaw_cmd_hold) {
+            if (abs_error > BIG_YAW_FOLLOW_DEADBAND_OUT_RAD)
+                big_yaw_cmd_hold = false;
+        } else if (abs_error <= BIG_YAW_FOLLOW_DEADBAND_RAD) {
+            big_yaw_cmd_hold = true;
+        }
+
+        debug.target_rad = debug.accumulated_angle_rad + angle_error;
+        debug.reference_rad = debug.target_rad;
+        if (big_yaw_cmd_hold) {
+            debug.joint_rate_target_rad_s = 0.0f;
+        } else {
+            const float joint_vel = BIG_YAW_MOTOR_SIGN * big_yaw_motor.fdb.vel;
+            debug.joint_rate_target_rad_s = Limit(
+                BIG_YAW_ANGLE_KP * angle_error - BIG_YAW_ANGLE_KD * joint_vel,
+                BIG_YAW_SPEED_MAX_RAD_S);
+        }
         big_yaw_motor.set.vel = BIG_YAW_MOTOR_SIGN * debug.joint_rate_target_rad_s;
     } else {
+        ResetBigYawFollowState();
         debug.target_rad = debug.accumulated_angle_rad;
         debug.reference_rad = debug.accumulated_angle_rad;
         debug.joint_rate_target_rad_s = 0.0f;

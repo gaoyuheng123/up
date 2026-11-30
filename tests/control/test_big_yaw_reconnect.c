@@ -6,7 +6,7 @@
 
 static uint32_t tick = 1000U;
 static bool peer = true, command_valid = true;
-static float command_target = 0.5f;
+static float command_target = 1.1f; /* >60° 退出阈值，应跟随 */
 static float imu_yaw, imu_rate;
 static BigYawFeedback_t last_feedback;
 uint32_t HAL_GetTick(void) { return tick; }
@@ -48,8 +48,34 @@ int main(void)
     tick += 10U;
     GimbalObserver(); GimbalConsole();
     assert(debug.armed && debug.home_state == BIG_YAW_HOME_READY);
-    assert(fabsf(debug.reference_rad - debug.accumulated_angle_rad) <=
-           BIG_YAW_REFERENCE_RATE_RAD_S * 0.0101f);
+    assert(fabsf(debug.reference_rad - debug.accumulated_angle_rad - 1.1f) < 0.0001f);
+    assert(BIG_YAW_MOTOR_SIGN * big_yaw_motor.set.vel > 0.0f);
+
+    /* 死区内：大 Yaw 停输出并粘住 */
+    command_target = 0.5f;
+    tick += 10U;
+    GimbalObserver(); GimbalConsole();
+    assert(big_yaw_cmd_hold);
+    assert(big_yaw_motor.set.vel == 0.0f);
+
+    /* 仍小于 60° 退出阈：保持停 */
+    command_target = 1.0f;
+    tick += 10U;
+    GimbalObserver(); GimbalConsole();
+    assert(big_yaw_cmd_hold);
+    assert(big_yaw_motor.set.vel == 0.0f);
+
+    /* 超过 60°：恢复跟随 */
+    command_target = 1.1f;
+    tick += 10U;
+    GimbalObserver(); GimbalConsole();
+    assert(!big_yaw_cmd_hold);
+    assert(BIG_YAW_MOTOR_SIGN * big_yaw_motor.set.vel > 0.0f);
+
+    for (unsigned i = 0; i < 20U; ++i) {
+        tick += 10U;
+        GimbalObserver(); GimbalConsole();
+    }
     const float encoder_only_output = big_yaw_motor.set.vel;
     assert(BIG_YAW_MOTOR_SIGN * encoder_only_output > 0.0f);
 
@@ -60,12 +86,12 @@ int main(void)
     GimbalObserver(); GimbalConsole();
     assert(fabsf(big_yaw_motor.set.vel - encoder_only_output) < 0.0001f);
 
-    command_target = -0.5f;
-    for (unsigned i = 0; i < 60U; ++i) {
+    command_target = -1.1f;
+    for (unsigned i = 0; i < 5U; ++i) {
         tick += 10U;
         GimbalObserver(); GimbalConsole();
     }
     assert(BIG_YAW_MOTOR_SIGN * big_yaw_motor.set.vel < 0.0f);
-    puts("PASS big yaw: encoder-only position loop, safe reconnect and IMU-angle independence");
+    puts("PASS big yaw: sticky ±45/60 deg deadband, reconnect and IMU independence");
     return 0;
 }

@@ -151,7 +151,9 @@ int main(void)
     assert(fabsf(double_yaw.manual_heading - 0.6f) < 0.0001f);
     assert(double_yaw.speed_feedforward == 0.0f);
     assert(double_yaw.navigation.mode == BOARD_MODE_FOLLOW && double_yaw.navigation.wz_rad_s > 0.0f);
-    assert(double_yaw.big_target > double_yaw.feedback.relative_angle);
+    /* encoder=0.2 在 ±45° 死区内：大 Yaw 不跟，目标等于当前相对角。 */
+    assert(double_yaw.big_yaw_follow_hold);
+    assert(fabsf(double_yaw.big_target - double_yaw.feedback.relative_angle) < 0.0001f);
     const float follow_wz_before_spin = double_yaw.navigation.wz_rad_s;
     const float big_target_before_spin = double_yaw.big_target;
     right_switch = RC_SW_UP;
@@ -240,11 +242,12 @@ int main(void)
     GimbalReference();
     assert(double_yaw.home_state == DOUBLE_YAW_HOME_WAIT);
 
-    /* 大偏差：超出小Yaw软限位的误差应立刻分给大Yaw相对目标。 */
+    /* 大偏差：小 Yaw 停在软限位；编码器在死区内时大 Yaw 目标锁相对角。 */
     PrimeUpperReady();
     double_yaw.imu_yaw_angle = 0.0f;
     double_yaw.encoder_angle = 0.0f;
     double_yaw.big_target = 0.0f;
+    double_yaw.big_yaw_follow_hold = false;
     double_yaw.manual_heading = 0.0f;
     yaw_stick = -660; /* 逆时针拉满，manual lead 朝正方向累加 */
     for (unsigned i = 0; i < 80U; ++i) GimbalReference();
@@ -254,15 +257,13 @@ int main(void)
     assert(fabsf(remainderf(double_yaw.small_target - double_yaw.imu_yaw_angle,
                             2.0f * DOUBLE_YAW_PI)) <=
            DOUBLE_YAW_SMALL_LIMIT_RAD + 0.0001f);
-    {
-        const float excess = err - copysignf(DOUBLE_YAW_SMALL_LIMIT_RAD, err);
-        assert(fabsf(remainderf(double_yaw.big_target -
-                                (double_yaw.feedback.relative_angle + excess),
-                                2.0f * DOUBLE_YAW_PI)) < 0.02f);
-    }
+    assert(double_yaw.big_yaw_follow_hold);
+    assert(fabsf(remainderf(double_yaw.big_target -
+                            double_yaw.feedback.relative_angle,
+                            2.0f * DOUBLE_YAW_PI)) < 0.0001f);
 
 #if PC_LINK_ENABLE
-    /* SEARCH 锁存后进入小陀螺：禁止回中，但必须继续按底盘实际转速反转。 */
+    /* SEARCH 锁存后进入小陀螺：禁止回中，底盘角速度与大 Yaw 目标反向补偿。 */
     PrimeUpperReady();
     mouse_press_r = 1U;
     left_switch = RC_SW_MID;
@@ -286,7 +287,7 @@ int main(void)
     assert(double_yaw.navigation.mode == BOARD_MODE_SPIN);
     assert(double_yaw.search_latched);
     assert(double_yaw.big_target < search_big_target);
-    assert(fabsf((search_big_target - double_yaw.big_target) -
+    assert(fabsf((double_yaw.big_target - search_big_target) +
                  1.2f * double_yaw.dt) < 0.0001f);
 #endif
 

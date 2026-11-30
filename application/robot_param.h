@@ -49,13 +49,21 @@
 #define __HEAT_IMU 1  // 加热IMU(防止Debug时因断点导致pid失效产生过热，烧坏IMU)
 #define __IMU_CONTROL_TEMPERATURE 35 // (度)IMU目标控制温度
 
-/* C 板安装：枪管 +X，板前朝机械 −X（绕 Z 转 180°）。
- * 与 BMI088_BOARD_INSTALL_SPIN_MATRIX 一起在解算前完成轴向对齐；
- * 解算后不再乘 MechFlu / Rz(+90) 虚拟层。 */
+/* 安装矩阵在解算前把陀螺/加速度旋到机体轴，解算四元数不再另乘旋转。
+ * 上板实测：关节顶在低头限位（约 +0.50 rad）时，解算 pitch≈0，倾斜在 roll（约 −0.35 rad），
+ * 即当前机体 +Y 指向枪管前方。再绕 Z 转 −90°（相对原 Rz(180) 得到 Rz(90)），
+ * 使 +X = 枪管前方、低头为正 pitch。下板航向不跟着转。 */
+#if (ROBOT_BOARD_ROLE == BOARD_ROLE_GIMBAL)
+#define __BOARD_INSTALL_SPIN_MATRIX    \
+{0.0f, -1.0f, 0.0f},                    \
+{1.0f, 0.0f, 0.0f},                     \
+{0.0f, 0.0f, 1.0f}
+#else
 #define __BOARD_INSTALL_SPIN_MATRIX    \
 {-1.0f, 0.0f, 0.0f},                    \
 {0.0f, -1.0f, 0.0f},                    \
-{0.0f, 0.0f, 1.0f} \
+{0.0f, 0.0f, 1.0f}
+#endif
 
 // USB通信的部分选项
 #define __USB_SEND_DEBUG 1  // 发送DEBUG数据

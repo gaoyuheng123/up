@@ -3,6 +3,11 @@
 #include <math.h>
 #include <string.h>
 
+/* 上板在 robot_param_omni_gimbal.h 里标定；下板不跑 pitch 关节环，缺省与上板同号。 */
+#ifndef DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN
+#define DOUBLE_YAW_PITCH_IMU_TO_JOINT_SIGN (1.0f)
+#endif
+
 static const float pi = 3.14159265358979323846f;
 static float wrap(float x) { return remainderf(x, 2.0f * pi); }
 static float clamp(float x, float lo, float hi) { return fmaxf(lo, fminf(x, hi)); }
@@ -229,11 +234,14 @@ void WorldYawStep(WorldYawState *s, const WorldYawConfig *c, const WorldYawInput
         }
     }
     o->voltage = clamp(voltage, -c->voltage_max, c->voltage_max);
-    if ((in->joint_angle >= c->joint_limit && o->voltage > 0) ||
-        (in->joint_angle <= -c->joint_limit && o->voltage < 0)) {
-        o->voltage = 0;
+    if (in->joint_angle >= c->joint_limit) {
+        if (o->voltage > 0.0f) o->voltage = 0.0f;
+        if (s->speed_pid.Iout > 0.0f) s->speed_pid.Iout = 0.0f;
         o->limited = true;
-        PID_clear(&s->speed_pid);
+    } else if (in->joint_angle <= -c->joint_limit) {
+        if (o->voltage < 0.0f) o->voltage = 0.0f;
+        if (s->speed_pid.Iout < 0.0f) s->speed_pid.Iout = 0.0f;
+        o->limited = true;
     }
     s->last_rate_target = target;
     o->valid = true;
